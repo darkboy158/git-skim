@@ -85,7 +85,8 @@ Reviewers can then read one commit and glance at the others.
 - Generated files and lock files are recognised by name and mark. git-skim looks for the few signs above, not for more.
   A bad package with a correct checksum looks normal to it.
 - Formatting in other languages (Rust, C, Ruby, shell, YAML, Markdown and so on) always needs your eyes.
-- Replaced names are only proven for top-level names in JavaScript, TypeScript and Python.
+- Replaced names are only proven for top-level names in JavaScript, TypeScript and Python, and only when at least three lines
+  changed that way. A smaller rename needs your eyes.
 - It reads commits. Work that is not committed is not looked at.
 - The rules are tested, but they are not a formal proof. A mistake is possible. Please report a hidden edit as a bug.
 
