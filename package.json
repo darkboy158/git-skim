@@ -1,0 +1,23 @@
+{
+  "name": "git-skim",
+  "version": "0.1.0",
+  "description": "How much of this commit do you really need to read? Separates mechanical changes from real ones, and can split them into ordered commits with an identical result.",
+  "type": "module",
+  "bin": { "git-skim": "dist/git-skim.js" },
+  "files": ["dist", "README.md", "LICENSE"],
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "build": "node tools/build.mjs",
+    "check": "tsc -p .",
+    "test": "node --test \"test/*.test.ts\""
+  },
+  "keywords": ["git", "code-review", "diff", "commit", "refactoring", "cli"],
+  "author": "Haji Gadirov",
+  "license": "MIT",
+  "repository": { "type": "git", "url": "git+https://github.com/darkboy158/git-skim.git" },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "esbuild": "0.28.2",
+    "typescript": "~5.9.0"
+  }
+}
