@@ -17,54 +17,37 @@ function side(lines: string[], toks: Token[], names: Interner): Side {
   for (let l = 0; l <= lines.length; l++) { while (k < toks.length && toks[k].line < l) k++; start[l] = k }
   // inside[l] = 1 when a token that began on an earlier line is still open at the start of line l
   for (const t of toks) for (let l = t.line + 1; l <= t.end; l++) inside[l] = 1
-  return { lines, toks, start, inside, ids: names.all(toks.map(t => t.key)) }
+  return { lines, toks, start, inside, ids: names.all(toks.map(t => t.key.startsWith('\n') ? t.key.slice(1) : t.key)) } // whether a line break matters is left to the proof
 }
 
+/**
+ * Cuts the changed lines of a file into pieces. The two texts are compared as a whole, not hunk by hunk: after a
+ * new indentation git often finds a line that is equal by chance (a lone bracket), and cuts the code there.
+ */
 export function cutPieces(f: FileChange, oldClaims: Claim[], newClaims: Claim[]): Piece[] {
+  if (!f.oldTokens || !f.newTokens) return f.hunks.map(h => ({ ...h, label: 'eyes', why: '' }))
   const names = new Interner()
-  const A = f.oldTokens && side(f.oldLines, f.oldTokens, names), B = f.newTokens && side(f.newLines, f.newTokens, names)
+  const A = side(f.oldLines, f.oldTokens, names), B = side(f.newLines, f.newTokens, names)
+  const taken = (claims: Claim[], count: number) => { const a = new Array<Claim | undefined>(count); for (const c of claims) a.fill(c, c.l0, c.l1); return a }
+  const ot = taken(oldClaims, f.oldLines.length), nt = taken(newClaims, f.newLines.length)
+  const free = (a: (Claim | undefined)[]) => { const l: number[] = []; for (let i = 0; i < a.length; i++) if (!a[i]) l.push(i); return l }
+  const ol = free(ot), nl = free(nt), segments = align(ol, nl, A, B)
+  const os = new Int32Array(f.oldLines.length).fill(-1), ns = new Int32Array(f.newLines.length).fill(-1)
+  segments.forEach((s, k) => { for (let i = s.i0; i < s.i1; i++) os[ol[i]] = k; for (let j = s.j0; j < s.j1; j++) ns[nl[j]] = k })
   const out: Piece[] = []
-  for (const h of f.hunks) out.push(...cutHunk(f, h, A, B, oldClaims, newClaims))
-  return out
-}
-
-function cutHunk(f: FileChange, h: Hunk, A: Side | null, B: Side | null, oldClaims: Claim[], newClaims: Claim[]): Piece[] {
-  const oc = oldClaims.filter(c => c.l0 >= h.o0 && c.l1 <= h.o1), nc = newClaims.filter(c => c.l0 >= h.n0 && c.l1 <= h.n1)
-  if (!A || !B) return [{ ...h, label: 'eyes', why: '' }]
-  const free = (from: number, to: number, claims: Claim[]) => { const l: number[] = []; for (let i = from; i < to; i++) if (!claims.some(c => i >= c.l0 && i < c.l1)) l.push(i); return l }
-  const ol = free(h.o0, h.o1, oc), nl = free(h.n0, h.n1, nc)
-  const segments = align(ol, nl, A, B)
-  const pieces: Piece[] = []
-  let co = h.o0, cn = h.n0
-  const claimsUpTo = (o: number, n: number) => {
-    for (;;) {
-      const a = oc.find(c => c.l0 === co && c.l0 < o), b = nc.find(c => c.l0 === cn && c.l0 < n)
-      if (a) { for (const p of a.pieces) pieces.push({ ...p, n0: cn, n1: cn }); co = a.l1 }
-      else if (b) { for (const p of b.pieces) pieces.push({ ...p, o0: co, o1: co }); cn = b.l1 }
-      else return
+  for (const h of f.hunks) {
+    let o = h.o0, n = h.n0
+    while (o < h.o1 || n < h.n1) {
+      const a = o < h.o1 ? ot[o] : undefined, b = n < h.n1 ? nt[n] : undefined
+      if (a) { for (const p of a.pieces) out.push({ ...p, n0: n, n1: n }); o = a.l1; continue }
+      if (b) { for (const p of b.pieces) out.push({ ...p, o0: o, o1: o }); n = b.l1; continue }
+      const k = Math.min(o < h.o1 ? os[o] : Infinity, n < h.n1 ? ns[n] : Infinity), s = segments[k], o0 = o, n0 = n
+      while (o < h.o1 && !ot[o] && os[o] === k) o++
+      while (n < h.n1 && !nt[n] && ns[n] === k) n++
+      const blank = s.same && f.oldLines.slice(o0, o).every(l => !/\S/.test(l)) && f.newLines.slice(n0, n).every(l => !/\S/.test(l))
+      out.push({ o0, o1: o, n0, n1: n, label: s.same ? 'format' : 'eyes', why: '', blank, segment: k })
     }
   }
-  for (const s of segments) {
-    const oRuns = runs(ol.slice(s.i0, s.i1)), nRuns = runs(nl.slice(s.j0, s.j1))
-    claimsUpTo(oRuns[0]?.[0] ?? co, nRuns[0]?.[0] ?? cn)
-    if (oRuns.length <= 1 && nRuns.length <= 1) {
-      const [o0, o1] = oRuns[0] ?? [co, co], [n0, n1] = nRuns[0] ?? [cn, cn]
-      claimsUpTo(o0, n0)
-      pieces.push({ o0, o1, n0, n1, label: s.same ? 'format' : 'eyes', why: '', blank: s.blank })
-      co = o1; cn = n1
-      continue
-    }
-    // Moved blocks stand between these lines. Equal code in several parts is not claimed, but blank lines stay blank lines.
-    const label = s.blank ? 'format' : 'eyes', blank = s.blank
-    for (const [a, b] of oRuns) { claimsUpTo(a, cn); pieces.push({ o0: a, o1: b, n0: cn, n1: cn, label, why: '', blank }); co = b }
-    for (const [a, b] of nRuns) { claimsUpTo(co, a); pieces.push({ o0: co, o1: co, n0: a, n1: b, label, why: '', blank }); cn = b }
-  }
-  claimsUpTo(h.o1, h.n1)
-  return pieces
-}
-function runs(list: number[]): [number, number][] {
-  const out: [number, number][] = []
-  for (const l of list) { const r = out[out.length - 1]; if (r && r[1] === l) r[1]++; else out.push([l, l + 1]) }
   return out
 }
 
@@ -195,14 +178,16 @@ export function settleFormat(f: FileChange) {
   if (layout.some(x => !back.has(x))) {
     // When all of it together does not hold, look for the parts that do. Each question reads the file twice.
     let left = 60
-    const holds = (set: Piece[]): Piece[] => {
+    const groups = new Map<number, Piece[]>()
+    for (const x of layout) { const g = groups.get(x.segment ?? -1); if (g && x.segment !== undefined) g.push(x); else groups.set(x.segment ?? -2 - groups.size, [x]) }
+    const holds = (set: Piece[][]): Piece[][] => {
       if (!set.length || left-- <= 0) return []
-      if (provenLayout(f, new Set(set), back)) return set
+      if (provenLayout(f, new Set(set.flat()), back)) return set
       if (set.length === 1) return []
       const mid = set.length >> 1
       return [...holds(set.slice(0, mid)), ...holds(set.slice(mid))]
     }
-    let good = holds(layout)
+    let good = holds([...groups.values()]).flat()
     if (good.length < layout.length && !provenLayout(f, new Set(good), back)) good = []
     const fine = new Set(good)
     for (const x of layout) if (!fine.has(x)) { if (back.has(x)) delete x.between; else doubt(x, f.lang?.family === 'python' ? 'the indentation changes what it belongs to' : 'layout, but not proven for the file as a whole') }
@@ -284,5 +269,6 @@ function describe(f: FileChange, x: Piece): string {
   if (a.map(l => l.replace(/\r\n$/, '\n')).join('') === b.map(l => l.replace(/\r\n$/, '\n')).join('')) return 'line endings'
   if (a.length === b.length && a.every((l, i) => l.trim() === b[i].trim())) return 'indentation'
   if (bare(a.join('')) === bare(b.join(''))) return a.length === b.length ? 'spacing' : 'line breaks'
+  if (a.length !== b.length) return 'line breaks'
   return 'quotes or a last comma'
 }

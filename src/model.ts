@@ -24,6 +24,8 @@ export interface Piece {
   other?: string
   /** blank lines only, in a language where they mean nothing */
   blank?: boolean
+  /** pieces with the same number are one run of code, cut by lines that are equal by chance */
+  segment?: number
 }
 
 export interface FileChange extends Entry {

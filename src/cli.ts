@@ -1,4 +1,5 @@
 import { analyse } from './classify.ts'
+import { printable } from './chars.ts'
 import { Git, GitError } from './git.ts'
 import { headline, render, renderSplit, type Look } from './render.ts'
 import { report } from './report.ts'
@@ -66,7 +67,7 @@ export async function main(argv: string[]): Promise<number> {
       colour: a.colour ?? (tty && !process.env.NO_COLOR && process.env.TERM !== 'dumb'),
       // Windows programs read piped text in an old code page, where these marks turn into noise.
       unicode: process.env.TERM !== 'dumb' && (tty || process.platform !== 'win32' || process.env.GITHUB_ACTIONS === 'true' || a.colour === true),
-      width: process.stdout.columns ?? 160, all: a.all,
+      width: process.stdout.columns ?? (Number(process.env.COLUMNS) || 160), all: a.all,
     }
     git = new Git(process.cwd())
     if (await git.repoTry(['rev-parse', '--git-dir']) === null) throw new GitError('this is not a git repository')
@@ -84,7 +85,7 @@ export async function main(argv: string[]): Promise<number> {
         warnings: r.warnings, ...(made && 'branch' in made ? { split: made } : {}),
       }, null, 2) + '\n')
     } else {
-      process.stdout.write(render(r, t.about, t.notes, look))
+      process.stdout.write(render(r, printable(t.about), t.notes, look))
       if (made) process.stdout.write('\n' + ('nothing' in made ? made.nothing + '\n' : renderSplit(made, look)))
     }
     return a.limit !== null && r.eyes > a.limit ? 1 : 0

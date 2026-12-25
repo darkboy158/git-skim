@@ -7,6 +7,7 @@ import { KNOWN } from './known.cases.ts'
 import { skim, skimWith, TestRepo } from './support/repo.ts'
 import { analyse } from '../src/classify.ts'
 import { Git } from '../src/git.ts'
+import { signatureHolds } from '../src/locks.ts'
 import { report } from '../src/report.ts'
 import type { Files } from './support/cases.ts'
 
@@ -139,3 +140,11 @@ test('a shallow clone says what is missing', () => with_(r => {
   const x = skim(join(r.dir, 'shallow'))
   assert.equal(x.code, 2); assert.match(x.err, /shallow clone, fetch more history/)
 }))
+
+test('a SignedSource mark is checked the way Meta does it', () => {
+  // The two values come from the tests of Meta's own code, see docs/SOURCES.md.
+  assert.equal(signatureHolds('# @generated SignedSource<<d9b7b52f54978f54b84a0fd48145e470>>\ntest 1'), true)
+  assert.equal(signatureHolds('# @generated SignedSource<<4c0c1ae4f5863c72731b2f543e830fd5>>\ntest 2'), true)
+  assert.equal(signatureHolds('# @generated SignedSource<<4c0c1ae4f5863c72731b2f543e830fd5>>\ntest 3'), false)
+  assert.equal(signatureHolds('# @generated\ntest 3'), null)
+})

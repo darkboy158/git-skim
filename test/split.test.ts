@@ -5,8 +5,14 @@ import { readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { join, relative } from 'node:path'
 import { KNOWN } from './known.cases.ts'
 import { HELD_OUT } from './heldout.cases.ts'
+import { HELD_OUT_2 } from './heldout2.cases.ts'
+import type { Files } from './support/cases.ts'
+import { random } from './support/mutate.ts'
 import { skim, TestRepo } from './support/repo.ts'
-
+import { analyse } from '../src/classify.ts'
+import { Git } from '../src/git.ts'
+import { split } from '../src/split.ts'
+import { resolveTarget } from '../src/target.ts'
 
 /** Names, sizes and contents of the repository, without the objects and the reference that --split adds. */
 function snapshot(dir: string): string {
@@ -48,6 +54,29 @@ for (const format of ['sha1', 'sha256'] as const) {
     } finally { repo.remove() }
   })
 }
+
+test('many kinds of change in one commit: the same tree at the end', { timeout: 600_000 }, async t => {
+  const repo = new TestRepo(), all = [...KNOWN, ...HELD_OUT, ...HELD_OUT_2], rnd = random(Number(process.env.SEED ?? 1) * 31), N = Number(process.env.MIXED ?? 40)
+  const git = new Git(repo.dir)
+  try {
+    const into = (dir: string, files: Files): Files => Object.fromEntries(Object.entries(files).map(([p, v]) => [`${dir}/${p}`, v]))
+    const mixed = Array.from({ length: N }, () => Array.from({ length: 2 + Math.floor(rnd() * 5) }, (_, k) => ({ dir: `part${k}`, c: all[Math.floor(rnd() * all.length)] })))
+    repo.commit(mixed.flatMap((m, i) => [{ ref: `refs/heads/m${i}`, files: Object.assign({}, ...m.map(x => into(x.dir, x.c.before))) }, { ref: `refs/heads/m${i}`, files: Object.assign({}, ...m.map(x => into(x.dir, x.c.after))) }]))
+    await git.open()
+    let made = 0, commits = 0, lines = 0
+    for (let i = 0; i < N; i++) {
+      const target = await resolveTarget(git, [repo.git('rev-parse', `m${i}`)], null), a = await analyse(git, target.oldTree, target.newTree)
+      const s = await split(git, a, { ...target, branch: `skim/m${i}` })
+      if ('nothing' in s) continue
+      made++; commits += s.commits.length; lines += a.total
+      const names = mixed[i].map(x => x.c.name).join(' + ')
+      assert.equal(repo.git('rev-parse', `skim/m${i}^{tree}`), repo.git('rev-parse', `m${i}^{tree}`), names)
+      assert.equal(repo.git('rev-parse', `skim/m${i}~${s.commits.length}`), repo.git('rev-parse', `m${i}~`), names)
+    }
+    assert.ok(made > N / 2)
+    t.diagnostic(`${made} branches, ${commits} commits, ${lines} changed lines, every final tree equal to the original`)
+  } finally { git.close(); repo.remove() }
+})
 
 test('the current branch, the index and the working files stay as they are', () => {
   const repo = new TestRepo()

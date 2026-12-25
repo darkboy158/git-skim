@@ -2020,71 +2020,50 @@ function side(lines2, toks, names) {
     start[l] = k;
   }
   for (const t of toks) for (let l = t.line + 1; l <= t.end; l++) inside[l] = 1;
-  return { lines: lines2, toks, start, inside, ids: names.all(toks.map((t) => t.key)) };
+  return { lines: lines2, toks, start, inside, ids: names.all(toks.map((t) => t.key.startsWith("\n") ? t.key.slice(1) : t.key)) };
 }
 function cutPieces(f, oldClaims, newClaims) {
+  if (!f.oldTokens || !f.newTokens) return f.hunks.map((h) => ({ ...h, label: "eyes", why: "" }));
   const names = new Interner();
-  const A = f.oldTokens && side(f.oldLines, f.oldTokens, names), B = f.newTokens && side(f.newLines, f.newTokens, names);
-  const out = [];
-  for (const h of f.hunks) out.push(...cutHunk(f, h, A, B, oldClaims, newClaims));
-  return out;
-}
-function cutHunk(f, h, A, B, oldClaims, newClaims) {
-  const oc = oldClaims.filter((c) => c.l0 >= h.o0 && c.l1 <= h.o1), nc = newClaims.filter((c) => c.l0 >= h.n0 && c.l1 <= h.n1);
-  if (!A || !B) return [{ ...h, label: "eyes", why: "" }];
-  const free = (from, to, claims) => {
+  const A = side(f.oldLines, f.oldTokens, names), B = side(f.newLines, f.newTokens, names);
+  const taken = (claims, count) => {
+    const a = new Array(count);
+    for (const c of claims) a.fill(c, c.l0, c.l1);
+    return a;
+  };
+  const ot = taken(oldClaims, f.oldLines.length), nt = taken(newClaims, f.newLines.length);
+  const free = (a) => {
     const l = [];
-    for (let i = from; i < to; i++) if (!claims.some((c) => i >= c.l0 && i < c.l1)) l.push(i);
+    for (let i = 0; i < a.length; i++) if (!a[i]) l.push(i);
     return l;
   };
-  const ol = free(h.o0, h.o1, oc), nl = free(h.n0, h.n1, nc);
-  const segments = align(ol, nl, A, B);
-  const pieces = [];
-  let co = h.o0, cn = h.n0;
-  const claimsUpTo = (o, n2) => {
-    for (; ; ) {
-      const a = oc.find((c) => c.l0 === co && c.l0 < o), b = nc.find((c) => c.l0 === cn && c.l0 < n2);
-      if (a) {
-        for (const p of a.pieces) pieces.push({ ...p, n0: cn, n1: cn });
-        co = a.l1;
-      } else if (b) {
-        for (const p of b.pieces) pieces.push({ ...p, o0: co, o1: co });
-        cn = b.l1;
-      } else return;
-    }
-  };
-  for (const s2 of segments) {
-    const oRuns = runs(ol.slice(s2.i0, s2.i1)), nRuns = runs(nl.slice(s2.j0, s2.j1));
-    claimsUpTo(oRuns[0]?.[0] ?? co, nRuns[0]?.[0] ?? cn);
-    if (oRuns.length <= 1 && nRuns.length <= 1) {
-      const [o0, o1] = oRuns[0] ?? [co, co], [n0, n1] = nRuns[0] ?? [cn, cn];
-      claimsUpTo(o0, n0);
-      pieces.push({ o0, o1, n0, n1, label: s2.same ? "format" : "eyes", why: "", blank: s2.blank });
-      co = o1;
-      cn = n1;
-      continue;
-    }
-    const label = s2.blank ? "format" : "eyes", blank2 = s2.blank;
-    for (const [a, b] of oRuns) {
-      claimsUpTo(a, cn);
-      pieces.push({ o0: a, o1: b, n0: cn, n1: cn, label, why: "", blank: blank2 });
-      co = b;
-    }
-    for (const [a, b] of nRuns) {
-      claimsUpTo(co, a);
-      pieces.push({ o0: co, o1: co, n0: a, n1: b, label, why: "", blank: blank2 });
-      cn = b;
-    }
-  }
-  claimsUpTo(h.o1, h.n1);
-  return pieces;
-}
-function runs(list) {
+  const ol = free(ot), nl = free(nt), segments = align(ol, nl, A, B);
+  const os = new Int32Array(f.oldLines.length).fill(-1), ns = new Int32Array(f.newLines.length).fill(-1);
+  segments.forEach((s2, k) => {
+    for (let i = s2.i0; i < s2.i1; i++) os[ol[i]] = k;
+    for (let j = s2.j0; j < s2.j1; j++) ns[nl[j]] = k;
+  });
   const out = [];
-  for (const l of list) {
-    const r = out[out.length - 1];
-    if (r && r[1] === l) r[1]++;
-    else out.push([l, l + 1]);
+  for (const h of f.hunks) {
+    let o = h.o0, n2 = h.n0;
+    while (o < h.o1 || n2 < h.n1) {
+      const a = o < h.o1 ? ot[o] : void 0, b = n2 < h.n1 ? nt[n2] : void 0;
+      if (a) {
+        for (const p of a.pieces) out.push({ ...p, n0: n2, n1: n2 });
+        o = a.l1;
+        continue;
+      }
+      if (b) {
+        for (const p of b.pieces) out.push({ ...p, o0: o, o1: o });
+        n2 = b.l1;
+        continue;
+      }
+      const k = Math.min(o < h.o1 ? os[o] : Infinity, n2 < h.n1 ? ns[n2] : Infinity), s2 = segments[k], o0 = o, n0 = n2;
+      while (o < h.o1 && !ot[o] && os[o] === k) o++;
+      while (n2 < h.n1 && !nt[n2] && ns[n2] === k) n2++;
+      const blank2 = s2.same && f.oldLines.slice(o0, o).every((l) => !/\S/.test(l)) && f.newLines.slice(n0, n2).every((l) => !/\S/.test(l));
+      out.push({ o0, o1: o, n0, n1: n2, label: s2.same ? "format" : "eyes", why: "", blank: blank2, segment: k });
+    }
   }
   return out;
 }
@@ -2252,14 +2231,20 @@ function settleFormat(f) {
   const layout = p.filter((x) => x.label === "format" || x.blank && x.label === "move" || back.has(x));
   if (layout.some((x) => !back.has(x))) {
     let left = 60;
+    const groups = /* @__PURE__ */ new Map();
+    for (const x of layout) {
+      const g = groups.get(x.segment ?? -1);
+      if (g && x.segment !== void 0) g.push(x);
+      else groups.set(x.segment ?? -2 - groups.size, [x]);
+    }
     const holds = (set) => {
       if (!set.length || left-- <= 0) return [];
-      if (provenLayout(f, new Set(set), back)) return set;
+      if (provenLayout(f, new Set(set.flat()), back)) return set;
       if (set.length === 1) return [];
       const mid = set.length >> 1;
       return [...holds(set.slice(0, mid)), ...holds(set.slice(mid))];
     };
-    let good = holds(layout);
+    let good = holds([...groups.values()]).flat();
     if (good.length < layout.length && !provenLayout(f, new Set(good), back)) good = [];
     const fine = new Set(good);
     for (const x of layout) if (!fine.has(x)) {
@@ -2344,6 +2329,7 @@ function describe(f, x) {
   if (a.map((l) => l.replace(/\r\n$/, "\n")).join("") === b.map((l) => l.replace(/\r\n$/, "\n")).join("")) return "line endings";
   if (a.length === b.length && a.every((l, i) => l.trim() === b[i].trim())) return "indentation";
   if (bare2(a.join("")) === bare2(b.join(""))) return a.length === b.length ? "spacing" : "line breaks";
+  if (a.length !== b.length) return "line breaks";
   return "quotes or a last comma";
 }
 
@@ -2567,6 +2553,25 @@ function namePairs(a, b) {
   }
   return out.size ? out : null;
 }
+var WORD2 = /[\w$\x80-\xff]+/y;
+function onlyNames(a, b, pairs) {
+  let i = 0, j = 0;
+  const word = (s2, at) => {
+    WORD2.lastIndex = at;
+    return WORD2.exec(s2)?.[0] ?? "";
+  };
+  while (i < a.length && j < b.length) {
+    const x = word(a, i), y = word(b, j);
+    if (x !== y && !(x && pairs.get(readable(x)) === readable(y))) return false;
+    if (x) {
+      i += x.length;
+      j += y.length;
+      continue;
+    }
+    if (a[i++] !== b[j++]) return false;
+  }
+  return i === a.length && j === b.length;
+}
 async function findReplacements(files, readOther) {
   const lineTokens = /* @__PURE__ */ new Map();
   const onLines = (toks, l0, l1) => {
@@ -2593,11 +2598,7 @@ async function findReplacements(files, readOther) {
       for (let l = 0; l < p.o1 - p.o0; l++) {
         const pairs = namePairs(onLines(f.oldTokens, p.o0 + l, p.o0 + l + 1), onLines(f.newTokens, p.n0 + l, p.n0 + l + 1));
         if (!pairs) continue;
-        const line = f.oldLines[p.o0 + l].replace(/[\w$\x80-\xff]+/g, (w) => {
-          const to = pairs.get(readable(w));
-          return to === void 0 ? w : Buffer.from(to, "utf8").toString("latin1");
-        });
-        if (line !== f.newLines[p.n0 + l]) continue;
+        if (!onlyNames(f.oldLines[p.o0 + l], f.newLines[p.n0 + l], pairs)) continue;
         spots.push({ f, p, l, pairs });
         for (const [a, b] of pairs) count.set(`${a}\0${b}`, (count.get(`${a}\0${b}`) ?? 0) + 1);
       }
@@ -2827,7 +2828,7 @@ function yarn(lines2) {
     } else if (p && (m = /^  integrity (\S+(?: \S+)*)$/.exec(l))) {
       p.sum = m[1];
       p.lines.sum = i;
-    } else if (!/^  (optionalDependencies|dependencies):$/.test(l) && !/^    ("[^"]+"|[^\s"]+) ("[^"]*"|\S+)$/.test(l)) odd.push(i);
+    } else if (!/^  (optionalDependencies|dependencies):$|^  (uid|registry) "?[\w.-]*"?$/.test(l) && !/^    ("[^"]+"|[^\s"]+) ("[^"]*"|\S+)$/.test(l)) odd.push(i);
   });
   return { packages, odd };
 }
@@ -2858,6 +2859,7 @@ function pnpm(lines2) {
       p.sum = /integrity: ([^,}\s]+)/.exec(m[1])?.[1] ?? "";
       p.url = /(?:tarball|repo): ([^,}\s]+)/.exec(m[1])?.[1] ?? "";
       p.lines.sum = p.lines.url = i;
+      if (/type: directory$/.test(m[1])) p.needsSum = false;
     }
   });
   return { packages, odd };
@@ -2923,8 +2925,10 @@ function toml(lines2, kind) {
       p.version = m[1];
       p.lines.version = i;
     } else if (kind === "uv" && (m = /^source = \{ (\w+) = "([^"]*)"/.exec(l))) {
-      p.url = m[2];
-      p.lines.url = i;
+      if (["registry", "git", "url"].includes(m[1])) {
+        p.url = m[2];
+        p.lines.url = i;
+      }
       p.needsSum = m[1] === "registry";
     } else if (kind === "poetry" && table === "package.source" && (m = /^url = "([^"]*)"$/.exec(l))) {
       p.url = m[1];
@@ -2982,7 +2986,7 @@ function checkLock(path, oldLines, newLines) {
     if (p.needsSum && !p.sum) flag(p.lines.url >= 0 ? p.lines.url : p.lines.version >= 0 ? p.lines.version : p.lines.head, `${short(p)} has no checksum`);
     if (kind.name === "npm lock file" || kind.name === "Yarn lock file") {
       const m = /^https?:\/\/[^/]+\/(?:.*?\/)?((?:@[^/]+\/)?[^/]+)\/-\/[^/]+$/.exec(p.url.replaceAll("%2f", "/").replaceAll("%2F", "/"));
-      const wanted = kind.name === "npm lock file" ? [p.name.slice(p.name.lastIndexOf("node_modules/") + (p.name.includes("node_modules/") ? 13 : 0))] : p.name.split(", ").map((s2) => {
+      const wanted = kind.name === "npm lock file" ? [p.name.replace(/^.*node_modules\//, "")] : p.name.split(", ").map((s2) => {
         const alias = /@npm:(@?[^@]+)@/.exec(s2);
         return alias ? alias[1] : s2.slice(0, s2.lastIndexOf("@"));
       });
@@ -3024,7 +3028,7 @@ function signatureHolds(text) {
   const m = /SignedSource<<([0-9a-f]{32})>>/.exec(text);
   if (!m) return null;
   const token = "<<SignedSource::*O*zOeWoEQle#+L!plEphiEmie@IsG>>";
-  return createHash("md5").update(Buffer.from(text.replace(m[0], "SignedSource" + token), "latin1")).digest("hex") === m[1] || createHash("md5").update(Buffer.from(text.replace(`<<${m[1]}>>`, token), "latin1")).digest("hex") === m[1];
+  return createHash("md5").update(Buffer.from(text.replace(m[0], token), "latin1")).digest("hex") === m[1];
 }
 var isMinified = (path, lines2) => /\.min\.(m?js|css)$/.test(path) ? lines2.length > 0 && lines2.reduce((s2, l) => s2 + l.length, 0) / lines2.length > 200 : /\.(m?js|css)\.map$/.test(path) && /^\{"version":3,/.test(lines2[0] ?? "");
 function vendored(path) {
@@ -3842,7 +3846,7 @@ async function resolveTarget(git, words, baseName) {
   const range = async (a, b, about) => ({ base: a, tip: b, oldTree: (await readCommit(git, a)).tree, newTree: (await readCommit(git, b)).tree, count: await count(a, b), about, notes: [], merge: false });
   const single = async (id2) => {
     const c = await readCommit(git, id2);
-    const t = { base: c.parents[0] ?? null, tip: id2, oldTree: EMPTY[git.format], newTree: c.tree, count: 1, about: `commit ${short2(id2)}`, notes: [], merge: c.parents.length > 1 };
+    const t = { base: c.parents[0] ?? null, tip: id2, oldTree: EMPTY[git.format], newTree: c.tree, count: 1, about: `commit ${short2(id2)}  ${c.subject}`, notes: [], merge: c.parents.length > 1 };
     if (!t.base) {
       t.notes.push("This is the first commit, so everything in it is new.");
       return t;
@@ -3970,7 +3974,7 @@ async function main(argv) {
       colour: a.colour ?? (tty && !process.env.NO_COLOR && process.env.TERM !== "dumb"),
       // Windows programs read piped text in an old code page, where these marks turn into noise.
       unicode: process.env.TERM !== "dumb" && (tty || process.platform !== "win32" || process.env.GITHUB_ACTIONS === "true" || a.colour === true),
-      width: process.stdout.columns ?? 160,
+      width: process.stdout.columns ?? (Number(process.env.COLUMNS) || 160),
       all: a.all
     };
     git = new Git(process.cwd());
@@ -3994,7 +3998,7 @@ async function main(argv) {
         ...made && "branch" in made ? { split: made } : {}
       }, null, 2) + "\n");
     } else {
-      process.stdout.write(render(r, t.about, t.notes, look));
+      process.stdout.write(render(r, printable(t.about), t.notes, look));
       if (made) process.stdout.write("\n" + ("nothing" in made ? made.nothing + "\n" : renderSplit(made, look)));
     }
     return a.limit !== null && r.eyes > a.limit ? 1 : 0;

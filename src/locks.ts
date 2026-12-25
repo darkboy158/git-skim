@@ -75,7 +75,7 @@ function yarn(lines: string[]): Lock | null {
     else if (p && (m = /^  version "([^"]*)"$/.exec(l))) { p.version = m[1]; p.lines.version = i }
     else if (p && (m = /^  resolved "([^"]*)"$/.exec(l))) { p.url = m[1]; p.lines.url = i }
     else if (p && (m = /^  integrity (\S+(?: \S+)*)$/.exec(l))) { p.sum = m[1]; p.lines.sum = i }
-    else if (!/^  (optionalDependencies|dependencies):$/.test(l) && !/^    ("[^"]+"|[^\s"]+) ("[^"]*"|\S+)$/.test(l)) odd.push(i)
+    else if (!/^  (optionalDependencies|dependencies):$|^  (uid|registry) "?[\w.-]*"?$/.test(l) && !/^    ("[^"]+"|[^\s"]+) ("[^"]*"|\S+)$/.test(l)) odd.push(i)
   })
   return { packages, odd }
 }
@@ -95,6 +95,7 @@ function pnpm(lines: string[]): Lock | null {
     if (p && (m = /^    resolution: \{(.*)\}$/.exec(l))) {
       p.sum = /integrity: ([^,}\s]+)/.exec(m[1])?.[1] ?? ''; p.url = /(?:tarball|repo): ([^,}\s]+)/.exec(m[1])?.[1] ?? ''
       p.lines.sum = p.lines.url = i
+      if (/type: directory$/.test(m[1])) p.needsSum = false // a folder of this repository
     }
   })
   return { packages, odd }
@@ -140,7 +141,7 @@ function toml(lines: string[], kind: 'poetry' | 'uv'): Lock | null {
     if (!p) return
     if (table === 'package' && (m = /^name = "([^"]*)"$/.exec(l))) p.name = m[1]
     else if (table === 'package' && (m = /^version = "([^"]*)"$/.exec(l))) { p.version = m[1]; p.lines.version = i }
-    else if (kind === 'uv' && (m = /^source = \{ (\w+) = "([^"]*)"/.exec(l))) { p.url = m[2]; p.lines.url = i; p.needsSum = m[1] === 'registry' }
+    else if (kind === 'uv' && (m = /^source = \{ (\w+) = "([^"]*)"/.exec(l))) { if (['registry', 'git', 'url'].includes(m[1])) { p.url = m[2]; p.lines.url = i } p.needsSum = m[1] === 'registry' }
     else if (kind === 'poetry' && table === 'package.source' && (m = /^url = "([^"]*)"$/.exec(l))) { p.url = m[1]; p.lines.url = i }
     for (const h of l.matchAll(/(?:url = "([^"]*)")?[^{}]*?hash = "([^"]*)"/g)) { p.sum += h[2] + ' '; if (p.lines.sum < 0) p.lines.sum = i; if (h[1] && kind === 'uv') packages.push({ name: `${p.name} file`, version: h[1], url: h[1], sum: h[2], lines: { url: i, sum: i, head: i, version: i }, needsSum: true }) }
   })
@@ -188,7 +189,7 @@ export function checkLock(path: string, oldLines: string[], newLines: string[]):
     if (p.needsSum && !p.sum) flag(p.lines.url >= 0 ? p.lines.url : p.lines.version >= 0 ? p.lines.version : p.lines.head, `${short(p)} has no checksum`)
     if (kind.name === 'npm lock file' || kind.name === 'Yarn lock file') {
       const m = /^https?:\/\/[^/]+\/(?:.*?\/)?((?:@[^/]+\/)?[^/]+)\/-\/[^/]+$/.exec(p.url.replaceAll('%2f', '/').replaceAll('%2F', '/'))
-      const wanted = kind.name === 'npm lock file' ? [p.name.slice(p.name.lastIndexOf('node_modules/') + (p.name.includes('node_modules/') ? 13 : 0))] : p.name.split(', ').map(s => { const alias = /@npm:(@?[^@]+)@/.exec(s); return alias ? alias[1] : s.slice(0, s.lastIndexOf('@')) })
+      const wanted = kind.name === 'npm lock file' ? [p.name.replace(/^.*node_modules\//, '')] : p.name.split(', ').map(s => { const alias = /@npm:(@?[^@]+)@/.exec(s); return alias ? alias[1] : s.slice(0, s.lastIndexOf('@')) })
       const real = m?.[1]
       const known = names.get(p.name)
       if (real && !wanted.some(w => w === real || w.endsWith('/' + real)) && !(known && known.url.includes(`/${real}/-/`))) flag(p.lines.url, `the address belongs to another package (${real})`)
@@ -227,13 +228,12 @@ export function generatedFrom(lines: string[]): string | null {
   for (const l of lines.slice(0, 40)) { const m = /^\s*(?:\/\/|#|\*)\s*[Ss]ource:\s*([\w./-]+\.\w+)\s*$/.exec(chomp(l)); if (m) return m[1] }
   return null
 }
-/** Meta's SignedSource mark holds a checksum of the file. null: no such mark. */
+/** Meta's SignedSource mark holds the MD5 of the file as it was with this token in the place of the mark. null: no such mark. */
 export function signatureHolds(text: string): boolean | null {
   const m = /SignedSource<<([0-9a-f]{32})>>/.exec(text)
   if (!m) return null
   const token = '<<SignedSource::*O*zOeWoEQle#+L!plEphiEmie@IsG>>'
-  return createHash('md5').update(Buffer.from(text.replace(m[0], 'SignedSource' + token), 'latin1')).digest('hex') === m[1] ||
-    createHash('md5').update(Buffer.from(text.replace(`<<${m[1]}>>`, token), 'latin1')).digest('hex') === m[1]
+  return createHash('md5').update(Buffer.from(text.replace(m[0], token), 'latin1')).digest('hex') === m[1]
 }
 export const isMinified = (path: string, lines: string[]) =>
   /\.min\.(m?js|css)$/.test(path) ? lines.length > 0 && lines.reduce((s, l) => s + l.length, 0) / lines.length > 200

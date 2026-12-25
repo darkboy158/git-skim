@@ -26,7 +26,7 @@ export async function resolveTarget(git: Git, words: string[], baseName: string 
 
   const single = async (id: string): Promise<Target> => {
     const c = await readCommit(git, id)
-    const t: Target = { base: c.parents[0] ?? null, tip: id, oldTree: EMPTY[git.format], newTree: c.tree, count: 1, about: `commit ${short(id)}`, notes: [], merge: c.parents.length > 1 }
+    const t: Target = { base: c.parents[0] ?? null, tip: id, oldTree: EMPTY[git.format], newTree: c.tree, count: 1, about: `commit ${short(id)}  ${c.subject}`, notes: [], merge: c.parents.length > 1 }
     if (!t.base) { t.notes.push('This is the first commit, so everything in it is new.'); return t }
     try { t.oldTree = (await readCommit(git, t.base)).tree } catch { throw new GitError(`the parent of ${short(id)} is not in this repository. In a shallow clone, fetch more history first: git fetch --deepen 1`) }
     if (t.merge) t.notes.push('This is a merge commit. It is compared with its first parent.')

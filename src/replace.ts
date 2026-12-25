@@ -24,7 +24,19 @@ function namePairs(a: Token[], b: Token[]): Map<string, string> | null {
   return out.size ? out : null
 }
 
-export interface Unproven { names: Map<string, string>; other: Map<string, string> }
+const WORD = /[\w$\x80-\xff]+/y
+/** Whether two lines are equal, letter by letter, once the old names are read as the new ones. A name in a path may stay. */
+function onlyNames(a: string, b: string, pairs: Map<string, string>): boolean {
+  let i = 0, j = 0
+  const word = (s: string, at: number) => { WORD.lastIndex = at; return WORD.exec(s)?.[0] ?? '' }
+  while (i < a.length && j < b.length) {
+    const x = word(a, i), y = word(b, j)
+    if (x !== y && !(x && pairs.get(readable(x)) === readable(y))) return false
+    if (x) { i += x.length; j += y.length; continue }
+    if (a[i++] !== b[j++]) return false
+  }
+  return i === a.length && j === b.length
+}
 
 export async function findReplacements(files: FileChange[], readOther: (word: string) => Promise<{ path: string; text: string }[]>) {
   const lineTokens = new Map<Token[], Map<number, Token[]>>()
@@ -46,8 +58,7 @@ export async function findReplacements(files: FileChange[], readOther: (word: st
         const pairs = namePairs(onLines(f.oldTokens, p.o0 + l, p.o0 + l + 1), onLines(f.newTokens, p.n0 + l, p.n0 + l + 1))
         if (!pairs) continue
         // Nothing but the names may differ, not even a space.
-        const line = f.oldLines[p.o0 + l].replace(/[\w$\x80-\xff]+/g, w => { const to = pairs.get(readable(w)); return to === undefined ? w : Buffer.from(to, 'utf8').toString('latin1') })
-        if (line !== f.newLines[p.n0 + l]) continue
+        if (!onlyNames(f.oldLines[p.o0 + l], f.newLines[p.n0 + l], pairs)) continue
         spots.push({ f, p, l, pairs })
         for (const [a, b] of pairs) count.set(`${a}\0${b}`, (count.get(`${a}\0${b}`) ?? 0) + 1)
       }

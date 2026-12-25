@@ -1,4 +1,4 @@
-// Time and memory on a change with about 50,000 lines. Run `npm run build` first, then: node tools/measure.mjs
+// Time and memory on a change with about 50,000 lines. Run `npm run bundle` first, then: node tools/measure.mjs
 import { spawnSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync } from 'node:fs'
 import { cpus } from 'node:os'
