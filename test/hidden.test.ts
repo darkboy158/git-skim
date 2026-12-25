@@ -9,7 +9,9 @@ import { random } from './support/mutate.ts'
 import { TestRepo } from './support/repo.ts'
 
 const EACH = Number(process.env.EACH ?? 25)
-const SETS = [['js', samples.JS], ['tsx', samples.TSX], ['py', samples.PY], ['go', samples.GO], ['java', samples.JAVA], ['css', samples.CSS], ['json', samples.JSON_]] as const
+// JSON on many lines, with nested parts, so that the new indentation changes most of them.
+const JSON_LINES = JSON.stringify({ name: 'shop', version: '1.4.0', private: true, limits: { daily: 40, retries: 3, currencies: ['EUR', 'USD', 'GBP'] }, routes: [{ path: '/refund', timeout: 1500, roles: ['admin', 'clerk'] }, { path: '/orders', timeout: 900, roles: [] }], flags: { beta: false, log: 'debug < info' } }, null, 2) + '\n'
+const SETS = [['js', samples.JS], ['tsx', samples.TSX], ['py', samples.PY], ['go', samples.GO], ['java', samples.JAVA], ['css', samples.CSS], ['json', [JSON_LINES]]] as const
 
 function hurt(line: string, rnd: () => number): string | null {
   const spots = [...line.matchAll(/[A-Za-z_]+|[0-9]+|[<>+*]| /g)].filter(m => m[0] !== ' ' || line.slice(0, m.index).replace(/\\./g, '').split(line.includes('"') ? '"' : "'").length % 2 === 0)
@@ -41,7 +43,7 @@ for (const [ext, list] of SETS) {
         const seen = p ? p.label === 'eyes' : r.files.some(f => f.whole?.label === 'eyes')
         assert.ok(seen, `line ${m.at + 1} is called ${p?.label}: ${m.text.split('\n')[m.at]}`)
       }
-      if (ext !== 'json') assert.ok(eyes < lines * .6, `${eyes} of ${lines} lines went to the reader, so the test proves little`)
+      assert.ok(eyes < lines * .6, `${eyes} of ${lines} lines went to the reader, so the test proves little`)
       t.diagnostic(`${EACH} edits, ${lines} changed lines, ${eyes} for the reader`)
     } finally { git.close(); repo.remove() }
   })
