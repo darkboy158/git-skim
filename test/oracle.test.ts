@@ -81,6 +81,16 @@ test('a.go: "same code" is confirmed by gofmt', { skip: go ? false : 'Go is not 
   for (let r = 0; r < 600; r++) { const s = shuffleLayout(src, rnd); if (keys('a.go', s) === base) assert.equal(plain(s), want, s) }
 })
 
+test('a.css: "same code" is confirmed by esbuild', async () => {
+  const src = samples.CSS[0].replace('url(img/a  b.png)', 'url(img/a%20b.png)'), base = keys('a.css', src), rnd = random(5000)
+  const small = async (s: string) => { const r = await transform(s, { loader: 'css', minifyWhitespace: true, charset: 'utf8', logLevel: 'silent' }).catch(() => null); return r && !r.warnings.length ? r.code : null }
+  const want = await small(src)
+  assert.ok(want)
+  let same = 0
+  for (let r = 0; r < ROUNDS * 2; r++) { const s = shuffleLayout(src, rnd); if (s !== src && keys('a.css', s) === base) { same++; assert.equal(await small(s), want, s) } }
+  assert.ok(same > ROUNDS / 10, `only ${same}`)
+})
+
 test('a.json: "same code" is confirmed by JSON.parse', () => {
   const src = samples.JSON_[0], base = keys('a.json', src), rnd = random(4000)
   let same = 0

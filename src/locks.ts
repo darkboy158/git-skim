@@ -3,7 +3,7 @@
 import { createHash } from 'node:crypto'
 
 interface LockKind { name: string; manifests: string[]; read(lines: string[]): Lock | null }
-export interface Package { name: string; version: string; url: string; sum: string; lines: { url: number; sum: number; head: number; version: number }; needsSum: boolean }
+export interface Package { name: string; version: string; url: string; sum: string; lines: { url: number; sum: number; head: number; version: number }; needsSum: boolean; /** line that says that the package runs a program when it is installed */ script?: number }
 interface Lock { packages: Package[]; odd: number[]; note?: string }
 
 const base = (p: string) => p.slice(p.lastIndexOf('/') + 1)
@@ -40,7 +40,7 @@ function npm(lines: string[]): Lock | null {
   lines.forEach((raw, i) => {
     const l = chomp(raw), depth = indent ? (/^[ \t]*/.exec(l)![0].length / indent.length) : 0
     const m = /^\s*"((?:[^"\\]|\\.)*)": (.*?),?$/.exec(l)
-    if (open && depth <= openDepth && /^\s*\}/.test(l)) { if (linked) open.needsSum = false; packages.push(open); open = null }
+    if (open && depth <= openDepth && /^\s*\}/.test(l)) { if (linked) { open.needsSum = false; if (!/^[a-z+]+:/.test(open.url)) open.url = '' } packages.push(open); open = null }
     if (!m) return
     stack.length = depth
     stack[depth - 1] = m[1]
@@ -56,6 +56,7 @@ function npm(lines: string[]): Lock | null {
     if (m[1] === 'version') { open.version = value; open.lines.version = i }
     else if (m[1] === 'resolved') { open.url = value; open.lines.url = i }
     else if (m[1] === 'integrity') { open.sum = value; open.lines.sum = i }
+    else if (m[1] === 'hasInstallScript' && value === 'true') open.script = i
     else if ((m[1] === 'link' || m[1] === 'inBundle' || m[1] === 'bundled') && value === 'true') linked = true
   })
   if (open) packages.push(open)
@@ -166,12 +167,17 @@ export function checkLock(path: string, oldLines: string[], newLines: string[]):
   const id = (p: Package) => `${p.name}\0${p.version}`
   const before = new Map(was.packages.map(p => [id(p), p])), names = new Map(was.packages.map(p => [p.name, p]))
   const seen = new Map<string, Package>()
+  const single = (list: Package[]) => { const c = new Map<string, number>(); for (const p of list) c.set(p.name, (c.get(p.name) ?? 0) + 1); return c }
+  const wasCount = single(was.packages), nowCount = single(now.packages)
   for (const p of now.packages) {
     const twin = seen.get(id(p))
     if (twin && twin.sum !== p.sum) flag(p.lines.sum, `a second, different checksum for the same version of ${short(p)}`)
     seen.set(id(p), p)
     const old = before.get(id(p))
+    const last = names.get(p.name)
+    if (p.script !== undefined && last?.script === undefined && oldLines.length) flag(p.script, `${short(p)} runs a script when it is installed, and did not before`)
     if (old && old.url === p.url && old.sum === p.sum) continue
+    if (last && wasCount.get(p.name) === 1 && nowCount.get(p.name) === 1 && older(p.version, last.version)) flag(p.lines.version, `${short(p)} goes back from ${last.version} to ${p.version}`)
     if (p.url && !hosts.has(host(p.url))) flag(p.lines.url, `a download address that this file did not use before: ${host(p.url)}`)
     else if (/^http:/i.test(p.url)) flag(p.lines.url, 'a download address without encryption (http)')
     else if (p.url && !/^(https?:|registry\+|sparse\+)/i.test(p.url) && kind.name !== 'uv lock file') flag(p.lines.url, 'it is not downloaded from a registry')
@@ -189,6 +195,13 @@ export function checkLock(path: string, oldLines: string[], newLines: string[]):
     }
   }
   return { kind: kind.name, flagged, unread: null }
+}
+/** Whether version a comes before version b. Unusual versions are not compared. */
+function older(a: string, b: string): boolean {
+  const x = /^v?(\d+)\.(\d+)\.(\d+)$/.exec(a), y = /^v?(\d+)\.(\d+)\.(\d+)$/.exec(b)
+  if (!x || !y) return false
+  for (let i = 1; i < 4; i++) if (x[i] !== y[i]) return Number(x[i]) < Number(y[i])
+  return false
 }
 const short = (p: Package) => (p.name.includes('node_modules/') ? p.name.slice(p.name.lastIndexOf('node_modules/') + 13) : p.name).split(', ')[0].slice(0, 60)
 

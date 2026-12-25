@@ -10,18 +10,24 @@ export interface Unit {
   names: string[]
   l0: number; l1: number // lines, half open
   t0: number; t1: number // tokens, half open
-  /** its body runs only when it is called, so its place in the file does not matter by itself */
-  lazy: boolean
+  /** tokens before this one run when the file is loaded; the rest runs only when it is called */
+  eagerTo: number
   /** true for definitions that may be used above the place where they stand */
   hoisted: boolean
   hazard: string | null
 }
 export interface Outline {
   units: Unit[]
-  /** name -> where it comes from; `count` above 1 means that it is bound more than once */
-  names: Map<string, { from: string; count: number }>
-  /** words used by code that runs when the file is loaded */
-  eager: Set<string>
+  /**
+   * name -> where it comes from. `count` above 1 means that it is bound more than once.
+   * `line` is the line from which it can be used, or -1 when it can be used in the whole file.
+   */
+  names: Map<string, { from: string; count: number; line: number }>
+  /** words used by code that runs when the file is loaded, with their lines; import lines are left out */
+  eager: { word: string; line: number }[]
+  /** exported name -> name in this file */
+  exports: Map<string, string>
+  imports: [number, number][]
   /** a star import: any name may come from it */
   star: boolean
   /** things that apply to the whole file: "use client", Go package and build lines */
@@ -44,10 +50,11 @@ export const hasOutline = (f: Family) => f in wordsOf
 export function usedWords(f: Family, toks: Token[], from: number, to: number): Set<string> {
   const out = new Set<string>()
   let prev: Token | null = null
+  for (let i = from - 1; i >= 0 && !prev; i--) if (toks[i].kind !== 'c') prev = toks[i]
   for (let i = from; i < to; i++) {
     const t = toks[i]
     if (t.kind === 'c') continue
-    if (t.kind === 'w' && !(prev && prev.kind === 'p' && (prev.text === '.' || prev.text === '?.')) && !isKeyword(f, t.text)) out.add(t.text)
+    if (t.kind === 'w' && !(prev && prev.kind === 'p' && (prev.text === '.' || prev.text === '?.')) && !isKeyword(f, t.text)) out.add(t.text.includes('.') ? t.text.slice(0, t.text.indexOf('.')) : t.text) // <A.B> is one word
     // Names inside f"..." are part of the string for the lexer, but they are names.
     if (f === 'python' && t.kind === 's' && /^[a-z]*[ft][a-z]*["']/i.test(t.text)) for (const w of t.text.match(/[\p{ID_Start}_][\p{ID_Continue}]*/gu) ?? []) if (!isKeyword(f, w)) out.add(w)
     prev = t
@@ -78,20 +85,18 @@ function jsModule(path: string, spec: string): string {
 // ---------------------------------------------------------------- outline
 
 export function outline(f: Family, path: string, toks: Token[]): Outline | null {
-  const o: Outline = { units: [], names: new Map(), eager: new Set(), star: false, header: '' }
+  const o: Outline = { units: [], names: new Map(), eager: [], exports: new Map(), imports: [], star: false, header: '' }
   if (f === 'python') python(path, toks, o)
   else if (f === 'go') go(path, toks, o)
   else if (f === 'js' || f === 'ts') js(path, toks, o)
   else return null
-  let k = 0
-  for (const u of [...o.units.filter(u => u.lazy), null]) {
-    const stop = u ? u.t0 : toks.length
-    for (const w of usedWords(f, toks, k, stop)) o.eager.add(w)
-    if (u) k = u.t1
-  }
+  const quiet = new Uint8Array(toks.length + 1)
+  for (const u of o.units) quiet.fill(1, u.eagerTo, u.t1)
+  for (const [a, b] of o.imports) quiet.fill(1, a, b + 1)
+  toks.forEach((t, i) => { if (!quiet[i]) for (const word of usedWords(f, toks, i, i + 1)) o.eager.push({ word, line: t.line }) })
   return o
 }
-function bind(o: Outline, name: string, from: string) { const e = o.names.get(name); if (e) e.count++; else o.names.set(name, { from, count: 1 }) }
+function bind(o: Outline, name: string, from: string, line = -1) { const e = o.names.get(name); if (e) e.count++; else o.names.set(name, { from, count: 1, line }) }
 
 /** Closing bracket for each opening one, by depth. */
 function closerOf(toks: Token[], i: number, end: number): number {
@@ -101,10 +106,10 @@ function closerOf(toks: Token[], i: number, end: number): number {
 
 /** Adds the comments that stand directly above, and gives the line range, or null when the lines are shared with other code. */
 function lines(toks: Token[], a: number, b: number): { l0: number; l1: number; t0: number; t1: number } | null {
-  if (!toks[a].first) return null
-  let t0 = a
-  while (t0 > 0 && toks[t0 - 1].kind === 'c' && toks[t0 - 1].first && toks[t0 - 1].end + 1 === toks[t0].line) t0--
-  if (t0 > 0 && toks[t0 - 1].end >= toks[t0].line) return null
+  const back = (k: number) => { do k--; while (k >= 0 && toks[k].kind === 'i'); return k }
+  let t0 = a, p = back(a)
+  while (p >= 0 && toks[p].kind === 'c' && toks[p].end + 1 === toks[t0].line && (p === 0 || toks[back(p)]?.end !== toks[p].line)) { t0 = p; p = back(p) }
+  if (p >= 0 && toks[p].end >= toks[t0].line) return null
   let t1 = b + 1
   const last = Math.max(...toks.slice(Math.max(a, b - 1), b + 1).map(t => t.end))
   while (t1 < toks.length && toks[t1].kind === 'i' && toks[t1].line <= last) t1++
@@ -136,21 +141,33 @@ function js(path: string, toks: Token[], o: Outline) {
     if (t.first && ended && !isWord(p, 'export', 'default', 'declare', 'abstract', 'async', 'const') && (isPunct(p, '}') || (t.kind === 'w' && STARTERS.has(t.text)) || isPunct(t, '@'))) starts.push(k)
   })
   const here = canonical('js', path)
+  for (const t of toks) if (t.kind === 'c' && /@jsx|@flow|@ts-nocheck|@ts-check|@(jest|vitest)-environment|\/\/\/\s*</.test(t.text)) o.header += t.text.trim() + ';'
+  // A script and a module follow different rules (strict mode, `this`).
+  o.header += starts.some(s => isWord(toks[code[s]], 'export') || (isWord(toks[code[s]], 'import') && !isPunct(toks[code[s + 1]], '(', '.'))) ? 'module;' : 'script;'
   let prologue = true
   starts.forEach((s, n) => {
     const S = code.slice(s, starts[n + 1] ?? code.length)
     const at = (i: number): Token | undefined => toks[S[i]]
     if (prologue) { if (at(0)!.kind === 's' && (S.length === 1 || (S.length === 2 && isPunct(at(1), ';')))) { o.header += at(0)!.key + ';'; return } prologue = false }
-    if (isWord(at(0), 'import') && !isPunct(at(1), '(', '.')) { jsImport(path, S.map(i => toks[i]), o); return }
+    if (isWord(at(0), 'import') && !isPunct(at(1), '(', '.')) { o.imports.push([S[0], S[S.length - 1]]); jsImport(path, S.map(i => toks[i]), o); return }
     let i = 0
     let exported = false, isDefault = false
     if (isWord(at(i), 'export')) {
       exported = true; i++
       if (isWord(at(i), 'default')) { isDefault = true; i++ }
-      if (isPunct(at(i), '{', '*') || (isWord(at(i), 'type') && isPunct(at(i + 1), '{', '*'))) return // re-export: binds nothing here
+      if (isPunct(at(i), '{', '*') || (isWord(at(i), 'type') && isPunct(at(i + 1), '{', '*'))) { // binds nothing here
+        o.imports.push([S[0], S[S.length - 1]])
+        const own = !S.some(x => isWord(toks[x], 'from') && toks[x].depth === 0)
+        for (let k = i; k < S.length; k++) if (at(k)!.kind === 'w' && at(k)!.depth === 1 && isPunct(at(k + 1), ',', '}')) {
+          if (isWord(at(k - 1), 'as')) o.exports.set(at(k)!.text, own ? at(k - 2)!.text : '')
+          else o.exports.set(at(k)!.text, own ? at(k)!.text : '')
+        }
+        return
+      }
     }
     const declared = isWord(at(i), 'declare')
     if (declared) i++
+    const own = (name: string, line: number) => { bind(o, name, here + '#' + name, line); if (exported && !isDefault) o.exports.set(name, name) }
     const add = (names: string[], kind: string, lazy: boolean, hoisted: boolean, hazard: string | null, last: number) => {
       const r = lines(toks, S[0], S[last])
       if (!r) return
@@ -159,7 +176,7 @@ function js(path: string, toks: Token[], o: Outline) {
       const before = n > 0 ? toks[code[starts[n] - 1]] : null
       if (before && before.end >= r.l0) return
       if (n > 0 && isPunct(toks[code[starts[n - 1]]], '@')) hazard ??= 'it has a decorator'
-      o.units.push({ key: `${kind} ${names.join(',')}`, names, ...r, lazy, hoisted, hazard: hazard ?? commentHazard(toks, r.t0, r.t1) })
+      o.units.push({ key: `${kind} ${names.join(',')}`, names, ...r, eagerTo: lazy ? r.t0 : r.t1, hoisted, hazard: hazard ?? commentHazard(toks, r.t0, r.t1) })
     }
     const semi = isPunct(at(S.length - 1), ';') ? S.length - 2 : S.length - 1
     let j = i
@@ -169,7 +186,7 @@ function js(path: string, toks: Token[], o: Outline) {
       if (isPunct(at(j), '*')) j++
       const name = at(j)
       if (name?.kind !== 'w') return
-      bind(o, name.text, here + '#' + name.text)
+      own(name.text, -1)
       const open = S.findIndex((x, k) => k > j && isPunct(toks[x], '(') && toks[x].depth === 0)
       const close = open < 0 ? -1 : closerOf(toks, S[open], toks.length)
       const body = lastOpen(toks, S, S.length - 1)
@@ -183,7 +200,7 @@ function js(path: string, toks: Token[], o: Outline) {
     if (isWord(at(j), 'class')) {
       const name = at(j + 1)
       if (name?.kind !== 'w' || isWord(name, 'extends', 'implements')) return
-      bind(o, name.text, here + '#' + name.text)
+      own(name.text, name.line)
       const body = lastOpen(toks, S, S.length - 1)
       if (body < 0) return
       let hazard: string | null = null
@@ -204,20 +221,20 @@ function js(path: string, toks: Token[], o: Outline) {
       if (constEnum) j++
       const kind = at(j)!.text, name = at(j + 1)
       if (name?.kind !== 'w' || !isPunct(at(S.length - 1), '}')) return
-      bind(o, name.text, here + '#' + name.text)
+      own(name.text, kind === 'interface' ? -1 : name.line)
       add([name.text], kind, kind === 'interface', kind === 'interface', null, S.length - 1)
       return
     }
     if (isWord(at(j), 'type') && at(j + 1)?.kind === 'w' && isPunct(at(j + 2), '=', '<')) {
-      bind(o, at(j + 1)!.text, here + '#' + at(j + 1)!.text)
+      own(at(j + 1)!.text, -1)
       if (isPunct(at(S.length - 1), ';') || isPunct(at(S.length - 1), '}')) add([at(j + 1)!.text], 'type', true, true, null, S.length - 1)
       return
     }
-    if (isWord(at(j), 'namespace', 'module') && at(j + 1)?.kind === 'w') { bind(o, at(j + 1)!.text, here + '#' + at(j + 1)!.text); return }
+    if (isWord(at(j), 'namespace', 'module') && at(j + 1)?.kind === 'w') { own(at(j + 1)!.text, at(j + 1)!.line); return }
     if (isWord(at(j), 'const', 'let', 'var', 'using')) {
       const names = declarators(toks, S, j + 1)
       const req = requireOf(toks, S, j + 1)
-      for (const name of names) bind(o, name, req ? jsModule(path, req) + '#' + (names.length === 1 && at(j + 1)?.kind === 'w' ? '*' : name) : here + '#' + name)
+      for (const name of names) if (req) bind(o, name, jsModule(path, req) + '#' + (names.length === 1 && at(j + 1)?.kind === 'w' ? '*' : name), at(j)!.line); else own(name, at(j)!.line)
       if (!isWord(at(j), 'const') || names.length !== 1 || at(j + 1)?.kind !== 'w' || req) return
       const eq = S.findIndex((x, k) => k > j && isPunct(toks[x], '=') && toks[x].depth === 0)
       if (eq < 0) return
@@ -237,7 +254,7 @@ function js(path: string, toks: Token[], o: Outline) {
         } else if (at(v)?.kind === 'w' && isPunct(at(v + 1), '=>')) arrow = v + 1
         if (arrow > 0) lazy = isPunct(at(arrow + 1), '{') ? S.indexOf(closerOf(toks, S[arrow + 1], toks.length)) === semi : semi < S.length - 1
       }
-      if (lazy) { add(names, 'const', true, false, null, S.length - 1); return }
+      if (lazy) { add(names, 'const', true, false, S.some(x => isWord(toks[x], 'this')) && !isWord(at(v), 'function') ? 'it uses the `this` of its file' : null, S.length - 1); return }
       const plain = semi > eq && S.slice(eq + 1, semi + 1).every((x, k, all) => {
         const t = toks[x], next = toks[all[k + 1]]
         return literal(t) || (t.kind === 'p' && ['{', '}', '[', ']', ',', ':', '-'].includes(t.text)) || (t.kind === 'w' && (['true', 'false', 'null', 'undefined', 'as', 'const'].includes(t.text) || isPunct(next, ':')))
@@ -317,18 +334,20 @@ function python(path: string, toks: Token[], o: Outline) {
     const S: number[] = []
     for (let i = a; i <= b; i++) if (toks[i].kind !== 'c') S.push(i)
     const at = (k: number): Token | undefined => toks[S[k]]
-    const add = (names: string[], kind: string, lazy: boolean, hazard: string | null) => {
+    const add = (names: string[], kind: string, body: number, hazard: string | null) => {
       const r = lines(toks, a, b)
       if (!r) return
       if (n > 0 && isPunct(toks[list[n - 1].a], '@')) hazard ??= 'it has a decorator'
-      o.units.push({ key: `${kind} ${names.join(',')}`, names, ...r, lazy, hoisted: false, hazard: hazard ?? commentHazard(toks, r.t0, r.t1) })
+      o.units.push({ key: `${kind} ${names.join(',')}`, names, ...r, eagerTo: Math.min(body, r.t1), hoisted: false, hazard: hazard ?? commentHazard(toks, r.t0, r.t1) })
     }
+    if (isWord(at(0), 'import', 'from')) o.imports.push([S[0], S[S.length - 1]])
+    const line = toks[a].line
     if (isWord(at(0), 'import')) {
       let k = 1
       while (k < S.length) {
         let dotted = ''
         while (at(k) && (at(k)!.kind === 'w' ? !isWord(at(k), 'as') : isPunct(at(k), '.'))) dotted += at(k++)!.text
-        if (isWord(at(k), 'as')) { bind(o, at(k + 1)!.text, dotted.replaceAll('.', '/') + '#*'); k += 2 } else if (dotted) bind(o, dotted.split('.')[0], dotted.split('.')[0] + '#*')
+        if (isWord(at(k), 'as')) { bind(o, at(k + 1)!.text, dotted.replaceAll('.', '/') + '#*', line); k += 2 } else if (dotted) bind(o, dotted.split('.')[0], dotted.split('.')[0] + '#*', line)
         k++
       }
       return
@@ -344,7 +363,7 @@ function python(path: string, toks: Token[], o: Outline) {
         if (isPunct(at(k), '*')) { o.star = true; return }
         if (at(k)!.kind !== 'w') continue
         const name = at(k)!.text
-        if (isWord(at(k + 1), 'as')) { bind(o, at(k + 2)!.text, mod + '#' + name); k += 2 } else bind(o, name, mod + '#' + name)
+        if (isWord(at(k + 1), 'as')) { bind(o, at(k + 2)!.text, mod + '#' + name, line); k += 2 } else bind(o, name, mod + '#' + name, line)
       }
       return
     }
@@ -352,14 +371,15 @@ function python(path: string, toks: Token[], o: Outline) {
     if (isWord(at(0), 'async') && isWord(at(1), 'def')) k++
     if (isWord(at(k), 'def') && at(k + 1)?.kind === 'w') {
       const name = at(k + 1)!.text
-      bind(o, name, here + '#' + name)
-      add([name], 'def', true, defaultsHazard(toks, S, k + 2))
+      bind(o, name, here + '#' + name, line)
+      const colon = S.find((x, m) => m > k + 1 && isPunct(toks[x], ':') && toks[x].depth === 0) ?? b
+      add([name], 'def', colon, defaultsHazard(toks, S, k + 2))
       return
     }
     if (isWord(at(0), 'class') && at(1)?.kind === 'w') {
       const name = at(1)!.text
-      bind(o, name, here + '#' + name)
-      add([name], 'class', false, classHazard(toks, S))
+      bind(o, name, here + '#' + name, line)
+      add([name], 'class', b + 1, classHazard(toks, S))
       return
     }
     if (isPunct(at(0), '@')) return
@@ -368,10 +388,10 @@ function python(path: string, toks: Token[], o: Outline) {
       const end = eq < 0 ? (isPunct(at(1), ':') ? 1 : 0) : S.findLastIndex(i => isPunct(toks[i], '=') && toks[i].depth === 0)
       const targets = new Set<string>()
       for (let m = 0; m < end; m++) if (at(m)!.kind === 'w' && !isPunct(at(m - 1), '.') && !isPunct(at(m + 1), '.', '[', '(')) { if (isPunct(at(m - 1), ':')) break; targets.add(at(m)!.text) }
-      for (const w of targets) bind(o, w, here + '#' + w)
+      for (const w of targets) bind(o, w, here + '#' + w, line)
       if (eq > 0 && targets.size === 1 && eq === (isPunct(at(1), ':') ? eq : 1) && S.slice(eq + 1).every(i => literal(toks[i]) || isPunct(toks[i], '{', '}', '[', ']', '(', ')', ',', ':', '-') || isWord(toks[i], 'True', 'False', 'None'))) {
         const depths = S.slice(eq + 1).length
-        if (depths) add([...targets], 'const', false, null)
+        if (depths) add([...targets], 'const', b + 1, null)
       }
       return
     }
@@ -379,7 +399,7 @@ function python(path: string, toks: Token[], o: Outline) {
     for (let m = 0; m < S.length; m++) {
       const t = at(m)!
       if (t.kind !== 'w' || isKeyword('python', t.text) || isPunct(at(m - 1), '.')) continue
-      if (isPunct(at(m + 1), '=', ',', ')') || isWord(at(m - 1), 'import', 'as', 'def', 'class', 'for') || isPunct(at(m - 1), ',', '(')) { bind(o, t.text, `${here}#${t.text}`); o.names.get(t.text)!.count += 1 }
+      if (isPunct(at(m + 1), '=', ',', ')') || isWord(at(m - 1), 'import', 'as', 'def', 'class', 'for') || isPunct(at(m - 1), ',', '(')) { bind(o, t.text, `${here}#${t.text}`, line); o.names.get(t.text)!.count += 1 }
     }
   })
 }
@@ -433,6 +453,7 @@ function go(path: string, toks: Token[], o: Outline) {
     if (!S.length) continue
     if (isWord(at(0), 'package')) { o.header += 'package ' + at(1)?.text + ';'; continue }
     if (isWord(at(0), 'import')) {
+      o.imports.push([S[0], S[S.length - 1]])
       S.forEach((x, k) => {
         if (toks[x].kind !== 's') return
         const spec = toks[x].text.slice(1, -1), alias = at(k - 1)
@@ -444,8 +465,8 @@ function go(path: string, toks: Token[], o: Outline) {
       continue
     }
     const add = (names: string[], kind: string, hazard: string | null) => {
-      const r = lines(toks, S[0], S[S.length - 1])
-      if (r) o.units.push({ key: `${kind} ${names.join(',')}`, names, ...r, lazy: true, hoisted: true, hazard: hazard ?? commentHazard(toks, r.t0, r.t1) })
+      const r = lines(toks, S[0], code[e] ?? S[S.length - 1]) // up to the semicolon that Go puts in
+      if (r) o.units.push({ key: `${kind} ${names.join(',')}`, names, ...r, eagerTo: r.t0, hoisted: true, hazard: hazard ?? commentHazard(toks, r.t0, r.t1) })
     }
     if (isWord(at(0), 'func')) {
       let k = 1, owner = ''

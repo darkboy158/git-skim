@@ -54,8 +54,10 @@ function cutHunk(f: FileChange, h: Hunk, A: Side | null, B: Side | null, oldClai
       co = o1; cn = n1
       continue
     }
-    for (const [a, b] of oRuns) { claimsUpTo(a, cn); pieces.push({ o0: a, o1: b, n0: cn, n1: cn, label: 'eyes', why: '' }); co = b }
-    for (const [a, b] of nRuns) { claimsUpTo(co, a); pieces.push({ o0: co, o1: co, n0: a, n1: b, label: 'eyes', why: '' }); cn = b }
+    // Moved blocks stand between these lines. Equal code in several parts is not claimed, but blank lines stay blank lines.
+    const label = s.blank ? 'format' : 'eyes', blank = s.blank
+    for (const [a, b] of oRuns) { claimsUpTo(a, cn); pieces.push({ o0: a, o1: b, n0: cn, n1: cn, label, why: '', blank }); co = b }
+    for (const [a, b] of nRuns) { claimsUpTo(co, a); pieces.push({ o0: co, o1: co, n0: a, n1: b, label, why: '', blank }); cn = b }
   }
   claimsUpTo(h.o1, h.n1)
   return pieces
@@ -185,29 +187,91 @@ export function settleFormat(f: FileChange) {
     if (touching.some(y => y.label === 'eyes' && !y.other)) doubt(x, '')
     else if (touching.some(y => y.label === 'move' || y.other)) { x.label = 'move'; x.why = 'blank lines around a moved block' }
   })
-  // The proof: the whole old file with only these pieces applied must read as the same code as the old file,
-  // and the whole new file with only these pieces taken back must read as the same code as the new file.
-  const layout = p.filter(x => x.label === 'format' || x.blank && x.label === 'move')
-  if (layout.length && !provenLayout(f, new Set(layout))) for (const x of layout) doubt(x, 'layout, but not proven for the file as a whole')
+  // The proof: the whole old file with only the new layout must read as the same code as the old file, and the whole
+  // new file with only the old layout must read as the same code as the new file. A line that has a real edit takes
+  // part with its words unchanged and its indentation replaced; without that, Python would see broken blocks.
+  const back = relayout(f)
+  const layout = p.filter(x => x.label === 'format' || x.blank && x.label === 'move' || back.has(x))
+  if (layout.some(x => !back.has(x))) {
+    // When all of it together does not hold, look for the parts that do. Each question reads the file twice.
+    let left = 60
+    const holds = (set: Piece[]): Piece[] => {
+      if (!set.length || left-- <= 0) return []
+      if (provenLayout(f, new Set(set), back)) return set
+      if (set.length === 1) return []
+      const mid = set.length >> 1
+      return [...holds(set.slice(0, mid)), ...holds(set.slice(mid))]
+    }
+    let good = holds(layout)
+    if (good.length < layout.length && !provenLayout(f, new Set(good), back)) good = []
+    const fine = new Set(good)
+    for (const x of layout) if (!fine.has(x)) { if (back.has(x)) delete x.between; else doubt(x, f.lang?.family === 'python' ? 'the indentation changes what it belongs to' : 'layout, but not proven for the file as a whole') }
+  } else for (const x of back.keys()) delete x.between
+  if (!p.some(x => x.label === 'format')) for (const x of back.keys()) delete x.between
+  for (const x of p) if (x.between?.from === 'format') x.why ||= 'edited in a part that is otherwise only formatted'
   for (const x of p) if (x.label === 'format') x.why = x.blank ? 'blank lines' : describe(f, x)
 }
 
-function provenLayout(f: FileChange, set: Set<Piece>): boolean {
+/**
+ * Gives edited lines their old words in the new layout (kept in `between`), and the new words in the old layout (returned).
+ * This is only a proposal: the proof decides whether it is kept.
+ */
+function relayout(f: FileChange): Map<Piece, string[]> {
+  const out = new Map<Piece, string[]>(), p = f.pieces
+  if (!f.lang || !p.some(x => x.label === 'format' && !x.blank)) return out
+  const inside = (toks: Token[]) => { const s = new Set<number>(); for (const t of toks) for (let l = t.line + 1; l <= t.end; l++) s.add(l); return s }
+  const io = inside(f.oldTokens ?? []), inn = inside(f.newTokens ?? [])
+  const cut = (l: string) => { const m = /^([ \t]*)([^]*?)([ \t]*\r?\n?)$/.exec(l)!; return { lead: m[1], body: m[2], tail: /\r?\n$/.exec(m[3])?.[0] ?? '' } }
+  for (let i = 0; i < p.length;) {
+    // One run of pieces that touch each other.
+    let j = i + 1
+    while (j < p.length && p[j].o0 === p[j - 1].o1 && p[j].n0 === p[j - 1].n1) j++
+    const run = p.slice(i, j)
+    i = j
+    if (!run.some(x => x.label === 'format' && !x.blank)) continue
+    const toNew = new Map<string, string>(), toOld = new Map<string, string>()
+    for (const x of run) if (x.o1 - x.o0 === x.n1 - x.n0) for (let k = 0; k < x.o1 - x.o0; k++) {
+      if (io.has(x.o0 + k) || inn.has(x.n0 + k)) continue
+      const a = cut(f.oldLines[x.o0 + k]), b = cut(f.newLines[x.n0 + k])
+      if (a.body && b.body) { if (!toNew.has(a.lead)) toNew.set(a.lead, b.lead); if (!toOld.has(b.lead)) toOld.set(b.lead, a.lead) }
+    }
+    for (const x of run) {
+      if (x.label !== 'eyes' || x.other || x.between) continue
+      const even = x.o1 - x.o0 === x.n1 - x.n0
+      const dress = (lines: string[], like: string[], map: Map<string, string>, from: number, closed: Set<number>) => lines.map((l, k) => {
+        if (closed.has(from + k)) return l // inside a string or a comment, blanks are text
+        const c = cut(l), d = even ? cut(like[k]) : null
+        return c.body ? (d?.body ? d.lead : map.get(c.lead) ?? c.lead) + c.body + (d && c.tail && d.tail ? d.tail : c.tail) : l
+      })
+      const a = f.oldLines.slice(x.o0, x.o1), b = f.newLines.slice(x.n0, x.n1)
+      const between = dress(a, b, toNew, x.o0, io), reverse = dress(b, a, toOld, x.n0, inn)
+      if (between.join('') === a.join('') && reverse.join('') === b.join('')) continue
+      x.between = { from: 'format', lines: between }
+      out.set(x, reverse)
+    }
+  }
+  return out
+}
+
+function provenLayout(f: FileChange, set: Set<Piece>, back: Map<Piece, string[]>): boolean {
   if (!f.lang || !f.oldTokens || !f.newTokens) return false
-  return sameKeys(f, build(f, x => set.has(x)), f.oldTokens) && sameKeys(f, build(f, x => !set.has(x)), f.newTokens)
+  return sameKeys(f, build(f, x => !set.has(x) ? 'old' : back.has(x) ? x.between!.lines : 'new'), f.oldTokens) &&
+    sameKeys(f, build(f, x => !set.has(x) ? 'new' : back.get(x) ?? 'old'), f.newTokens)
 }
 const sameKeys = (f: FileChange, lines: string[], want: Token[]) => {
   const t = tokens(f.lang!, readable(lines.join('')))
   return !!t && t.length === want.length && t.every((x, i) => x.key === want[i].key)
 }
-/** The file with the new text for some pieces and the old text for the others. */
-export function build(f: FileChange, useNew: (p: Piece) => boolean): string[] {
+/** The file with the old lines, the new lines or other lines in the place of each piece. */
+export function build(f: FileChange, pick: (p: Piece) => 'old' | 'new' | string[]): string[] {
   const out: string[] = []
   let o = 0
   for (const p of f.pieces) {
     for (; o < p.o0; o++) out.push(f.oldLines[o])
-    if (useNew(p)) for (let i = p.n0; i < p.n1; i++) out.push(f.newLines[i])
-    else for (let i = p.o0; i < p.o1; i++) out.push(f.oldLines[i])
+    const what = pick(p)
+    if (what === 'new') for (let i = p.n0; i < p.n1; i++) out.push(f.newLines[i])
+    else if (what === 'old') for (let i = p.o0; i < p.o1; i++) out.push(f.oldLines[i])
+    else out.push(...what)
     o = p.o1
   }
   for (; o < f.oldLines.length; o++) out.push(f.oldLines[o])
