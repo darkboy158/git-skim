@@ -2,12 +2,14 @@
 import { spawnSync } from 'node:child_process'
 import { cpSync, readFileSync, writeFileSync } from 'node:fs'
 
+const KEYS = "names.all(toks.map(t => t.key.startsWith('\\n') ? t.key.slice(1) : t.key))"
 const cuts = [
   ['moves: no check of what the names mean', 'moves.ts', 'const why = whyNot(p, files, world, follow)', 'const why = null as string | null', 'states'],
-  ['moves: blocks need not be equal', 'moves.ts', 'text(x.f.newLines, x.u))', "text(x.f.newLines, x.u).replace(/\\d/g, ''))", 'states', 'text(x.f.oldLines, x.u))', "text(x.f.oldLines, x.u).replace(/\\d/g, ''))"],
-  ['formatting: operators are not compared', 'format.ts', 'names.all(toks.map(t => t.key))', "names.all(toks.map(t => t.kind === 'p' && t.text.length === 1 && '+-<>'.includes(t.text) ? 'op' : t.key))", 'states', 'x.key === want[i].key', 'x.kind === want[i].kind'],
-  ['formatting: Python indentation is ignored', 'format.ts', 'names.all(toks.map(t => t.key))', "names.all(toks.filter(t => t.kind !== 'i' || t.key === ';').map(t => t.key))", 'states', 'const start = new Int32Array', "toks = toks.filter(t => t.kind !== 'i' || t.key === ';'); const start = new Int32Array", 'return !!t && t.length === want.length && t.every((x, i) => x.key === want[i].key)', 'return !!t'],
+  ['moves: blocks need not be equal', 'moves.ts', 'text(x.f.newLines, x.u))', "text(x.f.newLines, x.u).replace(/\\d/g, ''))", 'known', 'text(x.f.oldLines, x.u))', "text(x.f.oldLines, x.u).replace(/\\d/g, ''))"],
+  ['formatting: operators are not compared', 'format.ts', KEYS, "names.all(toks.map(t => t.kind === 'p' && t.text.length === 1 && '+-<>'.includes(t.text) ? 'op' : t.key))", 'states', 'x.key === want[i].key', 'x.kind === want[i].kind'],
+  ['formatting: Python indentation is ignored', 'format.ts', KEYS, "names.all(toks.filter(t => t.kind !== 'i' || t.key === ';').map(t => t.key))", 'states', 'const start = new Int32Array', "toks = toks.filter(t => t.kind !== 'i' || t.key === ';'); const start = new Int32Array", 'return !!t && t.length === want.length && t.every((x, i) => x.key === want[i].key)', 'return !!t'],
   ['replacement: every repeated replacement counts', 'replace.ts', "const homes = code.filter(f => {", 'if (a) return true\n  const homes = code.filter(f => {', 'states'],
+  ['replacement: every repeated replacement counts, small set', 'replace.ts', "const homes = code.filter(f => {", 'if (a) return true\n  const homes = code.filter(f => {', 'known'],
   ['lock files: nothing is flagged', 'locks.ts', 'if (line >= 0 && !flagged.has(line)) flagged.set(line, why)', '', 'known'],
   ['suspicious characters are not cut out', 'classify.ts', "if (!f.whole || f.whole.label !== 'eyes') cutSuspicious(f)", '', 'known'],
   ['renames: the name does not matter', 'classify.ts', "if (f.nameLabel !== 'rename') return", 'return', 'known'],

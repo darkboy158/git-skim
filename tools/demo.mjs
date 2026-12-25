@@ -78,7 +78,7 @@ const lock = v => JSON.stringify({
   name: 'shop', version: '2.4.0', lockfileVersion: 3, requires: true,
   packages: Object.fromEntries([['', { name: 'shop', version: '2.4.0' }], ...Array.from({ length: 180 }, (_, i) => {
     const name = `${['fast', 'tiny', 'safe', 'deep', 'lazy', 'pico'][i % 6]}-${['clone', 'merge', 'queue', 'parse', 'color', 'watch', 'stream', 'router', 'cache', 'fetch'][i % 10]}-${i}`
-    const version = `${1 + i % 4}.${i % 7 + v}.${i % 3}`, host = v && i === 97 ? 'registry.npmjs.cx' : 'registry.npmjs.org'
+    const version = `${1 + i % 4}.${i % 7 + v}.${i % 3}`, host = v && i === 97 ? 'registry.npmjs.example' : 'registry.npmjs.org'
     return [`node_modules/${name}`, { version, resolved: `https://${host}/${name}/-/${name}-${version}.tgz`, integrity: `sha512-${Buffer.from(name + version).toString('hex').padEnd(86, '0').slice(0, 86)}==`, license: 'MIT' }]
   })]),
 }, null, 2) + '\n'

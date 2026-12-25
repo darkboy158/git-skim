@@ -25,6 +25,7 @@ test('the number of changed lines is the number that git prints', async () => {
     const j = report(await analyse(git, trees[0], trees[1]))
     assert.equal(j.lines, num('insertion') + num('deletion'), `${KNOWN[i].name}: ${stat}`)
     assert.equal(j.groups.reduce((n, g) => n + g.lines, 0), j.lines)
+    for (const g of j.groups) if (g.label !== 'eyes') assert.equal(g.items.reduce((n, x) => n + x.lines, 0), g.lines, `${KNOWN[i].name}: the parts of "${g.label}" do not add up`)
     assert.equal(j.spots.reduce((n, g) => n + g.lines, 0), j.eyes, KNOWN[i].name)
   }
   } finally { git.close(); r.remove() }

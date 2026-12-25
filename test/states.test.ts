@@ -210,9 +210,11 @@ function change(from: Files, rnd: () => number): { files: Files; did: string[] }
         if (name) files[path] = (py ? `from ${to.replace('.py', '').replace('/', '.')} import ${name}\n` : `import { ${name} } from './${to.slice(4, -3)}'\n`) + files[path]
       }
     } else if (kind === 7) { // a name gets another name everywhere, or almost everywhere
-      const name = pick(py ? ['first', 'first', 'helper', 'third', 'LIMIT', 'load'] : ['first', 'first', 'helper', 'second', 'shared', 'LIMIT', 'plain']), skip = rnd() < .3 ? pick(Object.keys(files)) : ''
-      for (const p of Object.keys(files)) if (p !== skip) files[p] = files[p].replace(new RegExp(`\\b${name}\\b`, 'g'), name + 'New')
-      did.push(`name ${name}`)
+      const names = py ? ['first', 'first', 'helper', 'third', 'LIMIT', 'load'] : ['first', 'first', 'helper', 'second', 'shared', 'LIMIT', 'plain'], name = pick(names)
+      const to = rnd() < .3 ? pick(names) : name + 'New' // sometimes a name that already means something else
+      const skip = rnd() < .3 ? pick(Object.keys(files)) : ''
+      for (const p of Object.keys(files)) if (p !== skip) files[p] = files[p].replace(new RegExp(`\\b${name}\\b`, 'g'), to)
+      did.push(`name ${name} ${to}`)
     } else if (kind === 8) { // two lines change places
       const l = s.split('\n'), i = Math.floor(rnd() * (l.length - 2))
       if (!(l[i] + l[i + 1]).includes('tag =')) { [l[i], l[i + 1]] = [l[i + 1], l[i]]; files[path] = l.join('\n'); did.push('swap') } // the tag must stay in its definition

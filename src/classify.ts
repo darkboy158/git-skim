@@ -226,6 +226,7 @@ function cutSuspicious(f: FileChange) {
   f.pieces = f.pieces.flatMap(p => {
     if (p.label === 'eyes') return [p]
     const bad = new Map<number, string>()
+    if (p.n0 === 0 && p.n1 > 0 && [f.oldLines[0], f.newLines[0]].some(l => l?.startsWith('#!')) && f.oldLines[0] !== f.newLines[0]) bad.set(0, 'the first line tells the system how to run this file, even its line end matters')
     for (let l = p.n0; l < p.n1; l++) { const w = suspicious(readable(f.newLines[l])); if (w) bad.set(l, `it contains ${w}`) }
     if (!bad.size) return [p]
     return pickLines(f, [p], bad, p.label, p.why).map(x => ({ ...x, other: p.other }))

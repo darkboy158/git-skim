@@ -24,6 +24,7 @@ export const isDirective = (comment: string) => DIRECTIVE.test(comment)
 
 /** Comment text without the layout that a formatter may change: trailing blanks, and the indent before a leading star. */
 export function commentKey(text: string): string {
+  if (text.startsWith('#!')) return text // read by the system, not by the language
   const lines = text.split('\n')
   if (lines.length === 1) return text.trimEnd()
   const starred = lines.slice(1).every(l => /^\s*\*/.test(l))

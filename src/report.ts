@@ -10,7 +10,7 @@ export interface Report { lines: number; eyes: number; bare: number; files: numb
 
 const size = (p: Piece) => p.o1 - p.o0 + p.n1 - p.n0
 /** Reasons that point at a trap, not at ordinary work. */
-const TRAP = /^(it contains|edited in a|a download|a second|the same version|the address|it is not downloaded|.* runs a script when|.* goes back from|this line does not|marked as generated, but|a minified file, but|a copy of other code, but|can hide|.* has no checksum)|became|points to|lock file: it is not/
+const TRAP = /^(it contains|the first line tells|edited in a|a download|new download|a second|the same version|the address|it is not downloaded|.* runs a script when|.* goes back from|this line does not|marked as generated, but|a minified file, but|a copy of other code, but|can hide|.* has no checksum)|became|points to|lock file: it is not/
 
 export function report(a: Analysis): Report {
   const spots: Spot[] = []
@@ -59,10 +59,10 @@ function items(label: Label, files: FileChange[]): Group['items'] {
     if (label === 'generated') { add(printablePath(f.newPath), f.pieces.reduce((n, p) => n + (p.label === label ? size(p) : 0), 0), f, f.whole?.why ?? ''); continue }
     for (const p of f.pieces) {
       if (p.label !== label) continue
-      if (label === 'move') { if (p.n1 > p.n0 && p.other) { const to = printablePath(f.newPath); add(`${p.other.replace(/:\d+$/, '')} → ${to}`, 2 * size(p), f, p.why.includes('with edits') ? 'with edits' : '', `${p.other} → ${to}:${p.n0 + 1}`, p.other) } }
+      if (label === 'move') { if (p.n1 > p.n0 && p.other) { const to = printablePath(f.newPath); add(`${p.other.replace(/:\d+$/, '')} → ${to}`, 2 * size(p), f, p.why.includes('with edits') ? 'with edits' : '', `${p.other} → ${to}:${p.n0 + 1}`, p.other) } else if (!p.other) add('blank lines beside them', size(p), f) }
       else add(p.why, size(p), f)
     }
   }
-  const list = [...sums].map(([key, e]) => ({ text: e.blocks.size > 1 ? key : e.text, lines: e.lines, note: label === 'move' && e.blocks.size > 1 ? [`${e.blocks.size} blocks`, e.note].filter(Boolean).join(', ') : label === 'generated' || label === 'move' ? e.note : e.files.size > 1 || label !== 'rename' ? `${e.files.size} file${e.files.size === 1 ? '' : 's'}` : '' }))
+  const list = [...sums].map(([key, e]) => ({ text: e.blocks.size > 1 ? key : e.text, lines: e.lines, note: key.startsWith('blank lines') ? '' : label === 'move' && e.blocks.size > 1 ? [`${e.blocks.size} blocks`, e.note].filter(Boolean).join(', ') : label === 'generated' || label === 'move' ? e.note : e.files.size > 1 || label !== 'rename' ? `${e.files.size} file${e.files.size === 1 ? '' : 's'}` : '' }))
   return label === 'rename' ? list : list.sort((x, y) => y.lines - x.lines)
 }

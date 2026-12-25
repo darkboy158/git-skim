@@ -2,7 +2,7 @@
 //
 // A line break can change what JavaScript means (automatic semicolons, `return` and friends), so a token's key
 // records the line break before it, except between tokens where the grammar makes a break harmless.
-import { commentKey, isWord, MAX_NESTING, quoteKey, type Token } from './token.ts'
+import { commentKey, isPunct, isWord, MAX_NESTING, quoteKey, type Token } from './token.ts'
 
 const OPS = ['>>>=', '...', '===', '!==', '**=', '<<=', '>>=', '>>>', '&&=', '||=', '??=', '=>', '==', '!=', '<=', '>=', '&&', '||', '??', '?.', '++', '--', '+=', '-=', '*=', '/=', '%=', '&=', '|=', '^=', '<<', '>>', '**']
 const ONE = '{}()[];,<>+-*/%&|^!~?:=.@#'
@@ -16,7 +16,7 @@ const RESTRICTED = new Set(['return', 'throw', 'break', 'continue', 'yield', 'aw
 const REGEX_AFTER = new Set(['return', 'typeof', 'case', 'in', 'instanceof', 'delete', 'void', 'throw', 'new', 'else', 'do', 'default'])
 const UNSURE_AFTER = new Set(['of', 'yield', 'await', 'as', 'satisfies', 'extends', 'is', 'keyof'])
 
-const NOT_A_NAME = new Set([...REGEX_AFTER, 'if', 'for', 'while', 'switch', 'with', 'catch', 'const', 'let', 'var', 'import', 'export', 'extends', 'function', 'class', 'try', 'finally', 'await', 'yield', 'async', 'of', 'as', 'satisfies'])
+const NOT_A_NAME = new Set([...REGEX_AFTER, 'if', 'for', 'while', 'switch', 'with', 'catch', 'const', 'let', 'var', 'import', 'export', 'extends', 'function', 'class', 'try', 'finally', 'await', 'yield', 'async', 'of', 'as', 'satisfies', 'readonly', 'keyof', 'is', 'infer', 'asserts', 'unique', 'implements'])
 
 class Unsure extends Error {}
 const wordStart = /[\p{ID_Start}$_\\]/u, wordChar = /[\p{ID_Continue}$\u200c\u200d]/u
@@ -175,6 +175,7 @@ class Js {
       if (c === '-' && this.brokeAny && s.startsWith('-->', at)) throw new Unsure()
       if (c === '<' && this.jsx && /[A-Za-z_$>]/.test(s[at + 1] ?? '') && this.regexHere()) { this.element(); continue }
       if (c === '/' && this.regexHere()) { this.regex(); continue }
+      if (c === '#' && !wordStart.test(s[at + 1] ?? '')) throw new Unsure() // #name is one word, a blank inside is a fault
       let op = OPS.find(o => s.startsWith(o, at)) ?? (ONE.includes(c) ? c : null)
       if (!op) throw new Unsure()
       if (op === '?.' && /[0-9]/.test(s[at + 2] ?? '')) op = '?'
@@ -360,9 +361,16 @@ class Js {
     if (!o || o.key.startsWith('x')) return false
     const name = !!b && b.kind === 'w' && !NOT_A_NAME.has(b.text)
     const closed = !!b && b.kind === 'p' && [')', ']'].includes(b.text)
-    if (o.text === '(') return (after?.kind === 'p' && after.text === '=>') || name || closed || isWord(b, 'function', 'super', 'constructor', 'import')
+    if (o.text === '(' && isWord(b, 'require') && isWord(code[k - 4], 'import')) return false // import a = require('b')
+    if (o.text === '(') return (after?.kind === 'p' && after.text === '=>') || name || closed || isWord(b, 'function', 'super', 'constructor')
+    if (o.text === '[') {
+      // `{ [name]: value }` and `class { [name]() {} }` hold one name, not a list.
+      if (b?.kind === 'p' && ['{', ';', '*', '>'].includes(b.text)) return false
+      if (after?.kind === 'p' && (after.text === '(' || (after.text === ':' && !(b?.kind === 'p' && ['?', '('].includes(b.text))))) return false
+    }
     if (o.text === '[') return !name && !closed && !(b && b.kind === 's') && !(b && b.kind === 'p' && ['}', '!', '?.'].includes(b.text))
     if (isWord(code[k - 2], 'enum')) return true
+    for (let j = k + 1; j < k + 5; j++) if (isPunct(code[j], '[') && isWord(code[j + 2], 'in')) return false // { [K in keyof T]: V }
     return !!b && ((b.kind === 'p' && ['=', '(', '[', ',', '?', '&&', '||', '??', '...'].includes(b.text)) || isWord(b, 'return', 'import', 'export', 'const', 'let', 'var'))
   }
 
@@ -373,7 +381,7 @@ class Js {
     for (let i = 1; i + 1 < code.length; i++) {
       const c = code[i], n = code[i + 1], p = code[i - 1]
       if (c.kind !== 'p' || c.text !== ',' || c.key.startsWith('x') || n.kind !== 'p' || !')]}'.includes(n.text)) continue
-      if (p.kind === 'p' && [',', '(', '[', '{'].includes(p.text)) continue
+      if (p.kind === 'p' && [',', '(', '[', '{', ';'].includes(p.text)) continue
       let k = i - 1
       while (k >= 0 && !(code[k].depth <= c.depth && code[k].kind === 'p' && (code[k].text === ',' || code[k].depth < c.depth))) k--
       if (code[k + 1]?.text === '...') continue

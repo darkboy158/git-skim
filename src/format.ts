@@ -154,7 +154,7 @@ export function settleFormat(f: FileChange) {
   const p = f.pieces
   const doubt = (x: Piece, why: string) => { x.label = 'eyes'; x.why = why }
   // Instruction comments act on the lines around them.
-  const near = (toks: Token[] | null, count: number) => { const s = new Uint8Array(count + 2); for (const t of toks ?? []) if (t.kind === 'c' && isDirective(t.text)) for (let l = Math.max(0, t.line - 1); l <= t.end + 1; l++) s[l] = 1; return s }
+  const near = (toks: Token[] | null, count: number) => { const s = new Uint8Array(count + 2); for (const t of toks ?? []) if (t.kind === 'c' && isDirective(t.text) && !t.text.startsWith('#!')) for (let l = Math.max(0, t.line - 1); l <= t.end + 1; l++) s[l] = 1; return s }
   const no = near(f.oldTokens, f.oldLines.length), nn = near(f.newTokens, f.newLines.length)
   for (const x of p) {
     if (x.label !== 'format') continue

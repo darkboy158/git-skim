@@ -3,7 +3,7 @@
 import { createHash } from 'node:crypto'
 
 interface LockKind { name: string; manifests: string[]; read(lines: string[]): Lock | null }
-export interface Package { name: string; version: string; url: string; sum: string; lines: { url: number; sum: number; head: number; version: number }; needsSum: boolean; /** line that says that the package runs a program when it is installed */ script?: number }
+export interface Package { name: string; version: string; url: string; sum: string; lines: { url: number; sum: number; head: number; version: number }; needsSum: boolean; /** line that says that the package runs a program when it is installed */ script?: number; /** each file of the package with its checksum, where the tool lists them */ parts?: { text: string; line: number }[] }
 interface Lock { packages: Package[]; odd: number[]; note?: string }
 
 const base = (p: string) => p.slice(p.lastIndexOf('/') + 1)
@@ -91,7 +91,7 @@ function pnpm(lines: string[]): Lock | null {
     if ((m = /^([\w]+):/.exec(l))) { section = m[1]; p = null; return }
     if (!/^\s+(- )?('[^']*'|"[^"]*"|[^\s#&*!|>][^#]*?)(:( .*)?)?$/.test(l) || /[&*]\w+\s*$|<<:/.test(l)) { odd.push(i); return }
     if (section !== 'packages') return
-    if ((m = /^  (\S.*):$/.exec(l))) { p = { name: m[1].replaceAll("'", ''), version: '', url: '', sum: '', lines: { ...blank, head: i }, needsSum: true }; packages.push(p); return }
+    if ((m = /^  (\S.*):$/.exec(l))) { const key = m[1].replaceAll("'", '').replace(/^\//, ''), at = key.indexOf('@', 1); p = { name: at > 0 ? key.slice(0, at) : key, version: at > 0 ? key.slice(at + 1) : '', url: '', sum: '', lines: { ...blank, head: i, version: i }, needsSum: true }; packages.push(p); return }
     if (p && (m = /^    resolution: \{(.*)\}$/.exec(l))) {
       p.sum = /integrity: ([^,}\s]+)/.exec(m[1])?.[1] ?? ''; p.url = /(?:tarball|repo): ([^,}\s]+)/.exec(m[1])?.[1] ?? ''
       p.lines.sum = p.lines.url = i
@@ -136,14 +136,21 @@ function toml(lines: string[], kind: 'poetry' | 'uv'): Lock | null {
     let m
     if (!l || l.startsWith('#')) return
     if (l === '[[package]]') { p = { name: '', version: '', url: '', sum: '', lines: { ...blank, head: i }, needsSum: true }; packages.push(p); table = 'package'; return }
-    if ((m = /^\[\[?([\w.\-"]+)\]\]?$/.exec(l))) { table = m[1]; return }
+    if ((m = /^\[\[?([\w.\-"]+)\]\]?$/.exec(l))) { table = m[1]; if (!table.startsWith('package')) p = null; return }
     if (!/^\s*([\w.\-"]+ = .*|\{.*\},?|"[^"]*",?|\]|\},?)$/.test(l)) { odd.push(i); return }
+    if (table === 'metadata.files' && (m = /^"?([\w.-]+)"? = \[/.exec(l))) { const name = m[1]; p = packages.find(x => x.name === name) ?? null } // Poetry before 1.3
     if (!p) return
     if (table === 'package' && (m = /^name = "([^"]*)"$/.exec(l))) p.name = m[1]
     else if (table === 'package' && (m = /^version = "([^"]*)"$/.exec(l))) { p.version = m[1]; p.lines.version = i }
     else if (kind === 'uv' && (m = /^source = \{ (\w+) = "([^"]*)"/.exec(l))) { if (['registry', 'git', 'url'].includes(m[1])) { p.url = m[2]; p.lines.url = i } p.needsSum = m[1] === 'registry' }
     else if (kind === 'poetry' && table === 'package.source' && (m = /^url = "([^"]*)"$/.exec(l))) { p.url = m[1]; p.lines.url = i }
-    for (const h of l.matchAll(/(?:url = "([^"]*)")?[^{}]*?hash = "([^"]*)"/g)) { p.sum += h[2] + ' '; if (p.lines.sum < 0) p.lines.sum = i; if (h[1] && kind === 'uv') packages.push({ name: `${p.name} file`, version: h[1], url: h[1], sum: h[2], lines: { url: i, sum: i, head: i, version: i }, needsSum: true }) }
+    for (const [entry] of l.matchAll(/\{[^{}]*\}/g)) {
+      const sum = /\bhash = "([^"]*)"/.exec(entry)?.[1], url = /\burl = "([^"]*)"/.exec(entry)?.[1]
+      const file = /\bfile = "([^"]*)"/.exec(entry)?.[1]
+      if (sum || file) { p.sum += sum + ' '; if (p.lines.sum < 0) p.lines.sum = i; (p.parts ??= []).push({ text: `${file ?? url} ${sum}`, line: i }) }
+      if (file && !sum) odd.push(i)
+      if (url && kind === 'uv' && !/^source = /.test(l)) packages.push({ name: `${p.name} file`, version: url, url, sum: sum ?? '', lines: { url: i, sum: i, head: i, version: i }, needsSum: true })
+    }
   })
   return { packages, odd }
 }
@@ -179,14 +186,17 @@ export function checkLock(path: string, oldLines: string[], newLines: string[]):
     if (p.script !== undefined && last?.script === undefined && oldLines.length) flag(p.script, `${short(p)} runs a script when it is installed, and did not before`)
     if (old && old.url === p.url && old.sum === p.sum) continue
     if (last && wasCount.get(p.name) === 1 && nowCount.get(p.name) === 1 && older(p.version, last.version)) flag(p.lines.version, `${short(p)} goes back from ${last.version} to ${p.version}`)
-    if (p.url && !hosts.has(host(p.url))) flag(p.lines.url, `a download address that this file did not use before: ${host(p.url)}`)
+    if (p.url && !hosts.has(host(p.url))) flag(p.lines.url, `new download address: ${host(p.url)}`)
     else if (/^http:/i.test(p.url)) flag(p.lines.url, 'a download address without encryption (http)')
     else if (p.url && !/^(https?:|registry\+|sparse\+)/i.test(p.url) && kind.name !== 'uv lock file') flag(p.lines.url, 'it is not downloaded from a registry')
     if (old && p.version) {
       if (old.url && old.url !== p.url) flag(p.url ? p.lines.url : p.lines.head, `the same version of ${short(p)}, but another download address`)
-      if (old.sum && p.sum && old.sum !== p.sum) flag(p.lines.sum, `the same version of ${short(p)}, but another checksum`)
+      if (old.sum && p.sum && old.sum !== p.sum) {
+        const same = new Set(old.parts?.map(x => x.text)), other = p.parts?.filter(x => !same.has(x.text)).map(x => x.line) ?? []
+        for (const line of other.length ? other : [p.lines.sum]) flag(line, `the same version of ${short(p)}, but another checksum`)
+      }
     }
-    if (p.needsSum && !p.sum) flag(p.lines.url >= 0 ? p.lines.url : p.lines.version >= 0 ? p.lines.version : p.lines.head, `${short(p)} has no checksum`)
+    if (!p.sum && (p.needsSum || old?.sum)) flag(p.lines.url >= 0 ? p.lines.url : p.lines.version >= 0 ? p.lines.version : p.lines.head, `${short(p)} has no checksum`)
     if (kind.name === 'npm lock file' || kind.name === 'Yarn lock file') {
       const m = /^https?:\/\/[^/]+\/(?:.*?\/)?((?:@[^/]+\/)?[^/]+)\/-\/[^/]+$/.exec(p.url.replaceAll('%2f', '/').replaceAll('%2F', '/'))
       const wanted = kind.name === 'npm lock file' ? [p.name.replace(/^.*node_modules\//, '')] : p.name.split(', ').map(s => { const alias = /@npm:(@?[^@]+)@/.exec(s); return alias ? alias[1] : s.slice(0, s.lastIndexOf('@')) })

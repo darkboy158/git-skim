@@ -9,7 +9,7 @@
   "scripts": {
     "bundle": "node tools/build.mjs",
     "check": "tsc -p .",
-    "test": "node --test \"test/*.test.ts\""
+    "test": "node --test --test-concurrency=5 \"test/*.test.ts\""
   },
   "keywords": ["git", "code-review", "diff", "commit", "refactoring", "cli"],
   "author": "Haji Gadirov",

@@ -363,6 +363,7 @@ var MAX_NESTING = 400;
 var DIRECTIVE = /eslint|jshint|jslint|tslint|biome|oxlint|ts-(ignore|expect-error|nocheck|check)|prettier|dprint|istanbul|c8 |v8 ignore|coverage|webpack|@vite|__PURE__|__NO_SIDE_EFFECTS__|sourceMapp?ing|sourceURL|@jsx|@flow|@ts-|deno-|noqa|type:\s*ignore|type:|pylint|pyright|mypy|ruff|flake8|pragma|nosec|bandit|isort|yapf|fmt:|black:|coding[:=]|go:|\+build|nolint|lint:|noinspection|#(end)?region|nosonar|checkstyle|spotless|suppress|@formatter|cspell|spell-?check|codeql|semgrep|stylelint|^#!|^\/\/\/\s*<|@generated|do not (edit|modify)|@license|@preserve|exports?:|line \d|^\/\/export |#cgo|output:$/i;
 var isDirective = (comment) => DIRECTIVE.test(comment);
 function commentKey(text) {
+  if (text.startsWith("#!")) return text;
   const lines2 = text.split("\n");
   if (lines2.length === 1) return text.trimEnd();
   const starred = lines2.slice(1).every((l) => /^\s*\*/.test(l));
@@ -381,7 +382,7 @@ var CLOSED_BEFORE = /* @__PURE__ */ new Set([")", "]", "}", ",", ";", ":", ".", 
 var RESTRICTED = /* @__PURE__ */ new Set(["return", "throw", "break", "continue", "yield", "await", "async", "type", "interface", "abstract", "declare", "namespace", "module", "global", "get", "set", "static", "accessor", "let", "using", "readonly", "public", "private", "protected", "override", "as", "satisfies", "is", "asserts", "keyof", "unique", "infer", "of", "debugger", "enum", "out", "in"]);
 var REGEX_AFTER = /* @__PURE__ */ new Set(["return", "typeof", "case", "in", "instanceof", "delete", "void", "throw", "new", "else", "do", "default"]);
 var UNSURE_AFTER = /* @__PURE__ */ new Set(["of", "yield", "await", "as", "satisfies", "extends", "is", "keyof"]);
-var NOT_A_NAME = /* @__PURE__ */ new Set([...REGEX_AFTER, "if", "for", "while", "switch", "with", "catch", "const", "let", "var", "import", "export", "extends", "function", "class", "try", "finally", "await", "yield", "async", "of", "as", "satisfies"]);
+var NOT_A_NAME = /* @__PURE__ */ new Set([...REGEX_AFTER, "if", "for", "while", "switch", "with", "catch", "const", "let", "var", "import", "export", "extends", "function", "class", "try", "finally", "await", "yield", "async", "of", "as", "satisfies", "readonly", "keyof", "is", "infer", "asserts", "unique", "implements"]);
 var Unsure = class extends Error {
 };
 var wordStart = /[\p{ID_Start}$_\\]/u;
@@ -586,6 +587,7 @@ var Js = class {
         this.regex();
         continue;
       }
+      if (c === "#" && !wordStart.test(s2[at + 1] ?? "")) throw new Unsure();
       let op = OPS.find((o) => s2.startsWith(o, at)) ?? (ONE.includes(c) ? c : null);
       if (!op) throw new Unsure();
       if (op === "?." && /[0-9]/.test(s2[at + 2] ?? "")) op = "?";
@@ -797,9 +799,15 @@ var Js = class {
     if (!o || o.key.startsWith("x")) return false;
     const name = !!b && b.kind === "w" && !NOT_A_NAME.has(b.text);
     const closed = !!b && b.kind === "p" && [")", "]"].includes(b.text);
-    if (o.text === "(") return after?.kind === "p" && after.text === "=>" || name || closed || isWord(b, "function", "super", "constructor", "import");
+    if (o.text === "(" && isWord(b, "require") && isWord(code[k - 4], "import")) return false;
+    if (o.text === "(") return after?.kind === "p" && after.text === "=>" || name || closed || isWord(b, "function", "super", "constructor");
+    if (o.text === "[") {
+      if (b?.kind === "p" && ["{", ";", "*", ">"].includes(b.text)) return false;
+      if (after?.kind === "p" && (after.text === "(" || after.text === ":" && !(b?.kind === "p" && ["?", "("].includes(b.text)))) return false;
+    }
     if (o.text === "[") return !name && !closed && !(b && b.kind === "s") && !(b && b.kind === "p" && ["}", "!", "?."].includes(b.text));
     if (isWord(code[k - 2], "enum")) return true;
+    for (let j = k + 1; j < k + 5; j++) if (isPunct(code[j], "[") && isWord(code[j + 2], "in")) return false;
     return !!b && (b.kind === "p" && ["=", "(", "[", ",", "?", "&&", "||", "??", "..."].includes(b.text) || isWord(b, "return", "import", "export", "const", "let", "var"));
   }
   /** A comma before a closing bracket has no meaning, unless it makes a hole or stands after a rest element. */
@@ -809,7 +817,7 @@ var Js = class {
     for (let i = 1; i + 1 < code.length; i++) {
       const c = code[i], n2 = code[i + 1], p = code[i - 1];
       if (c.kind !== "p" || c.text !== "," || c.key.startsWith("x") || n2.kind !== "p" || !")]}".includes(n2.text)) continue;
-      if (p.kind === "p" && [",", "(", "[", "{"].includes(p.text)) continue;
+      if (p.kind === "p" && [",", "(", "[", "{", ";"].includes(p.text)) continue;
       let k = i - 1;
       while (k >= 0 && !(code[k].depth <= c.depth && code[k].kind === "p" && (code[k].text === "," || code[k].depth < c.depth))) k--;
       if (code[k + 1]?.text === "...") continue;
@@ -985,9 +993,10 @@ function dropCommas(all) {
   const code = all.filter((t) => t.kind !== "c"), drop = /* @__PURE__ */ new Set();
   const open = [];
   code.forEach((t, i) => {
+    if (t.kind === "w" && t.text === "for" && open.length) open[open.length - 1].loop = true;
     if (t.kind !== "p") return;
     if ("([{".includes(t.text)) {
-      open.push({ before: code[i - 1], commas: 0 });
+      open.push({ before: code[i - 1], commas: 0, loop: false });
       return;
     }
     if (t.text === ",") {
@@ -996,7 +1005,7 @@ function dropCommas(all) {
     }
     if (!")]}".includes(t.text)) return;
     const o = open.pop(), comma = code[i - 1];
-    if (comma?.text !== "," || comma.kind !== "p") return;
+    if (comma?.text !== "," || comma.kind !== "p" || o.loop) return;
     const p = code[i - 2];
     if (p.kind === "p" && [",", "(", "[", "{"].includes(p.text)) return;
     const b = o.before;
@@ -2200,7 +2209,7 @@ function settleFormat(f) {
   };
   const near = (toks, count) => {
     const s2 = new Uint8Array(count + 2);
-    for (const t of toks ?? []) if (t.kind === "c" && isDirective(t.text)) for (let l = Math.max(0, t.line - 1); l <= t.end + 1; l++) s2[l] = 1;
+    for (const t of toks ?? []) if (t.kind === "c" && isDirective(t.text) && !t.text.startsWith("#!")) for (let l = Math.max(0, t.line - 1); l <= t.end + 1; l++) s2[l] = 1;
     return s2;
   };
   const no = near(f.oldTokens, f.oldLines.length), nn = near(f.newTokens, f.newLines.length);
@@ -2851,7 +2860,8 @@ function pnpm(lines2) {
     }
     if (section !== "packages") return;
     if (m = /^  (\S.*):$/.exec(l)) {
-      p = { name: m[1].replaceAll("'", ""), version: "", url: "", sum: "", lines: { ...blank, head: i }, needsSum: true };
+      const key = m[1].replaceAll("'", "").replace(/^\//, ""), at = key.indexOf("@", 1);
+      p = { name: at > 0 ? key.slice(0, at) : key, version: at > 0 ? key.slice(at + 1) : "", url: "", sum: "", lines: { ...blank, head: i, version: i }, needsSum: true };
       packages.push(p);
       return;
     }
@@ -2913,11 +2923,16 @@ function toml(lines2, kind) {
     }
     if (m = /^\[\[?([\w.\-"]+)\]\]?$/.exec(l)) {
       table = m[1];
+      if (!table.startsWith("package")) p = null;
       return;
     }
     if (!/^\s*([\w.\-"]+ = .*|\{.*\},?|"[^"]*",?|\]|\},?)$/.test(l)) {
       odd.push(i);
       return;
+    }
+    if (table === "metadata.files" && (m = /^"?([\w.-]+)"? = \[/.exec(l))) {
+      const name = m[1];
+      p = packages.find((x) => x.name === name) ?? null;
     }
     if (!p) return;
     if (table === "package" && (m = /^name = "([^"]*)"$/.exec(l))) p.name = m[1];
@@ -2934,10 +2949,16 @@ function toml(lines2, kind) {
       p.url = m[1];
       p.lines.url = i;
     }
-    for (const h of l.matchAll(/(?:url = "([^"]*)")?[^{}]*?hash = "([^"]*)"/g)) {
-      p.sum += h[2] + " ";
-      if (p.lines.sum < 0) p.lines.sum = i;
-      if (h[1] && kind === "uv") packages.push({ name: `${p.name} file`, version: h[1], url: h[1], sum: h[2], lines: { url: i, sum: i, head: i, version: i }, needsSum: true });
+    for (const [entry] of l.matchAll(/\{[^{}]*\}/g)) {
+      const sum = /\bhash = "([^"]*)"/.exec(entry)?.[1], url = /\burl = "([^"]*)"/.exec(entry)?.[1];
+      const file = /\bfile = "([^"]*)"/.exec(entry)?.[1];
+      if (sum || file) {
+        p.sum += sum + " ";
+        if (p.lines.sum < 0) p.lines.sum = i;
+        (p.parts ??= []).push({ text: `${file ?? url} ${sum}`, line: i });
+      }
+      if (file && !sum) odd.push(i);
+      if (url && kind === "uv" && !/^source = /.test(l)) packages.push({ name: `${p.name} file`, version: url, url, sum: sum ?? "", lines: { url: i, sum: i, head: i, version: i }, needsSum: true });
     }
   });
   return { packages, odd };
@@ -2976,14 +2997,17 @@ function checkLock(path, oldLines, newLines) {
     if (p.script !== void 0 && last?.script === void 0 && oldLines.length) flag(p.script, `${short(p)} runs a script when it is installed, and did not before`);
     if (old && old.url === p.url && old.sum === p.sum) continue;
     if (last && wasCount.get(p.name) === 1 && nowCount.get(p.name) === 1 && older(p.version, last.version)) flag(p.lines.version, `${short(p)} goes back from ${last.version} to ${p.version}`);
-    if (p.url && !hosts.has(host(p.url))) flag(p.lines.url, `a download address that this file did not use before: ${host(p.url)}`);
+    if (p.url && !hosts.has(host(p.url))) flag(p.lines.url, `new download address: ${host(p.url)}`);
     else if (/^http:/i.test(p.url)) flag(p.lines.url, "a download address without encryption (http)");
     else if (p.url && !/^(https?:|registry\+|sparse\+)/i.test(p.url) && kind.name !== "uv lock file") flag(p.lines.url, "it is not downloaded from a registry");
     if (old && p.version) {
       if (old.url && old.url !== p.url) flag(p.url ? p.lines.url : p.lines.head, `the same version of ${short(p)}, but another download address`);
-      if (old.sum && p.sum && old.sum !== p.sum) flag(p.lines.sum, `the same version of ${short(p)}, but another checksum`);
+      if (old.sum && p.sum && old.sum !== p.sum) {
+        const same = new Set(old.parts?.map((x) => x.text)), other = p.parts?.filter((x) => !same.has(x.text)).map((x) => x.line) ?? [];
+        for (const line of other.length ? other : [p.lines.sum]) flag(line, `the same version of ${short(p)}, but another checksum`);
+      }
     }
-    if (p.needsSum && !p.sum) flag(p.lines.url >= 0 ? p.lines.url : p.lines.version >= 0 ? p.lines.version : p.lines.head, `${short(p)} has no checksum`);
+    if (!p.sum && (p.needsSum || old?.sum)) flag(p.lines.url >= 0 ? p.lines.url : p.lines.version >= 0 ? p.lines.version : p.lines.head, `${short(p)} has no checksum`);
     if (kind.name === "npm lock file" || kind.name === "Yarn lock file") {
       const m = /^https?:\/\/[^/]+\/(?:.*?\/)?((?:@[^/]+\/)?[^/]+)\/-\/[^/]+$/.exec(p.url.replaceAll("%2f", "/").replaceAll("%2F", "/"));
       const wanted = kind.name === "npm lock file" ? [p.name.replace(/^.*node_modules\//, "")] : p.name.split(", ").map((s2) => {
@@ -3293,6 +3317,7 @@ function cutSuspicious(f) {
   f.pieces = f.pieces.flatMap((p) => {
     if (p.label === "eyes") return [p];
     const bad = /* @__PURE__ */ new Map();
+    if (p.n0 === 0 && p.n1 > 0 && [f.oldLines[0], f.newLines[0]].some((l) => l?.startsWith("#!")) && f.oldLines[0] !== f.newLines[0]) bad.set(0, "the first line tells the system how to run this file, even its line end matters");
     for (let l = p.n0; l < p.n1; l++) {
       const w = suspicious(readable(f.newLines[l]));
       if (w) bad.set(l, `it contains ${w}`);
@@ -3582,7 +3607,7 @@ var stepOf = (l) => STEPS.indexOf(l);
 
 // src/report.ts
 var size = (p) => p.o1 - p.o0 + p.n1 - p.n0;
-var TRAP = /^(it contains|edited in a|a download|a second|the same version|the address|it is not downloaded|.* runs a script when|.* goes back from|this line does not|marked as generated, but|a minified file, but|a copy of other code, but|can hide|.* has no checksum)|became|points to|lock file: it is not/;
+var TRAP = /^(it contains|the first line tells|edited in a|a download|new download|a second|the same version|the address|it is not downloaded|.* runs a script when|.* goes back from|this line does not|marked as generated, but|a minified file, but|a copy of other code, but|can hide|.* has no checksum)|became|points to|lock file: it is not/;
 function report(a) {
   const spots = [];
   for (const f of a.files) {
@@ -3666,11 +3691,11 @@ function items(label, files) {
         if (p.n1 > p.n0 && p.other) {
           const to = printablePath(f.newPath);
           add(`${p.other.replace(/:\d+$/, "")} \u2192 ${to}`, 2 * size(p), f, p.why.includes("with edits") ? "with edits" : "", `${p.other} \u2192 ${to}:${p.n0 + 1}`, p.other);
-        }
+        } else if (!p.other) add("blank lines beside them", size(p), f);
       } else add(p.why, size(p), f);
     }
   }
-  const list = [...sums].map(([key, e]) => ({ text: e.blocks.size > 1 ? key : e.text, lines: e.lines, note: label === "move" && e.blocks.size > 1 ? [`${e.blocks.size} blocks`, e.note].filter(Boolean).join(", ") : label === "generated" || label === "move" ? e.note : e.files.size > 1 || label !== "rename" ? `${e.files.size} file${e.files.size === 1 ? "" : "s"}` : "" }));
+  const list = [...sums].map(([key, e]) => ({ text: e.blocks.size > 1 ? key : e.text, lines: e.lines, note: key.startsWith("blank lines") ? "" : label === "move" && e.blocks.size > 1 ? [`${e.blocks.size} blocks`, e.note].filter(Boolean).join(", ") : label === "generated" || label === "move" ? e.note : e.files.size > 1 || label !== "rename" ? `${e.files.size} file${e.files.size === 1 ? "" : "s"}` : "" }));
   return label === "rename" ? list : list.sort((x, y) => y.lines - x.lines);
 }
 

@@ -109,14 +109,15 @@ export function lexPython(src: string): Token[] | null {
 /** Removes a comma before a closing bracket where Python gives it no meaning. `(a,)` and `x[a,]` keep theirs. */
 function dropCommas(all: Token[]): Token[] {
   const code = all.filter(t => t.kind !== 'c'), drop = new Set<Token>()
-  const open: { before: Token | undefined; commas: number }[] = []
+  const open: { before: Token | undefined; commas: number; loop: boolean }[] = []
   code.forEach((t, i) => {
+    if (t.kind === 'w' && t.text === 'for' && open.length) open[open.length - 1].loop = true // [x for x in y] is not a list of items
     if (t.kind !== 'p') return
-    if ('([{'.includes(t.text)) { open.push({ before: code[i - 1], commas: 0 }); return }
+    if ('([{'.includes(t.text)) { open.push({ before: code[i - 1], commas: 0, loop: false }); return }
     if (t.text === ',') { if (open.length) open[open.length - 1].commas++; return }
     if (!')]}'.includes(t.text)) return
     const o = open.pop()!, comma = code[i - 1]
-    if (comma?.text !== ',' || comma.kind !== 'p') return
+    if (comma?.text !== ',' || comma.kind !== 'p' || o.loop) return
     const p = code[i - 2]
     if (p.kind === 'p' && [',', '(', '[', '{'].includes(p.text)) return
     const b = o.before
