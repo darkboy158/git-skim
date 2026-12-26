@@ -152,4 +152,4 @@ npm run bundle     writes dist/git-skim.js, which is committed
 
 The facts about git, the languages and the lock files are listed with links in [docs/SOURCES.md](docs/SOURCES.md).
 
-Designed by Haji Gadirov, built with Claude Code. [MIT licence](LICENSE).
+Made by Haji Gadirov with Claude Code. [MIT licence](LICENSE).
